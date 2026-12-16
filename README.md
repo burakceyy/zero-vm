@@ -37,9 +37,11 @@ It is a thin management layer: the actual virtualization is done by [QEMU](https
 
 ## Features
 
-- **One-click installs** of 36 operating systems, plus any ISO you can link to.
+- **One-click installs** of 45 operating systems (macOS, Windows, Linux, BSD, Android, iOS), plus any ISO you can link to.
+- **First-launch Welcome & Setup Wizard**: detects OS, CPU, RAM, GPU, virtualization/KVM, checks dependencies (`✓` / `✗`), recommends which VMs will run smoothly, lets you pick the ZeroVM folder, and installs missing dependencies once (never asks again afterward).
 - **Two front ends** that share the same data: a browser-based GUI and a terminal menu.
-- **Automatic environment setup**: installs and starts Docker (and WSL2 on Windows) for you.
+- **Automatic environment setup**: installs and starts Docker, WSL2 + Ubuntu-22.04 KVM + QEMU/OVMF/noVNC (on Windows), and required Linux packages (Ubuntu/Debian/Arch/Fedora/openSUSE/Alpine/Gentoo/NixOS).
+- **Android & iOS VM support**: Android (Bliss OS 16/15/14, Android-x86 9.0/8.1) runs with real WSL2 `/dev/kvm` + QEMU acceleration on Windows; iOS runs via native VM backends (`atomsprout/vphone-windows` / `YahiaAngelo/vphone-linux` for iOS 27 / iPadOS 27 and `mada-02/iOS-Emulator` `qemu-ios` for iPhone OS / iOS 1–7).
 - **Power control**: start, safe shutdown, restart, pause, resume and force shutdown.
 - **Hardware settings** per system: RAM, CPU cores, disk size (can be enlarged), ports, extra port forwarding, notes and display name.
 - **Snapshots**, **clones** and **`.tar` backups** with restore.
@@ -60,6 +62,8 @@ It is a thin management layer: the actual virtualization is done by [QEMU](https
 | **Windows** | Windows 11 Pro, Windows 10 Pro, Windows 10 LTSC, Windows 8.1 Pro, Windows 7 Ultimate |
 | **Linux** | Ubuntu Desktop, Ubuntu Server, Kubuntu, Xubuntu, Linux Mint, Zorin OS, Debian, Fedora, Arch Linux, CachyOS, Manjaro, Gentoo, NixOS, Kali Linux, Tails, openSUSE, MX Linux, AlmaLinux, Rocky Linux, CentOS, Slackware, Alpine Linux, ZimaOS |
 | **BSD** | FreeBSD 15.1, OpenBSD 8.0, NetBSD 11.1 (official AMD64 ISOs) |
+| **Android** | Bliss OS 16 (Android 13), Bliss OS 15 (Android 12L), Bliss OS 14 (Android 11), Android-x86 9.0 (Pie), Android-x86 8.1 (Oreo) |
+| **iOS** | iOS 27 (iPhone 16 · `vphone`), iOS 27.1 (iPhone Duo · `vphone`), iPadOS 27 (iPad mini · `vphone`), iPhone OS / iOS 1–7 (`qemu-ios`) |
 | **Custom** | Any direct `.iso`, `.qcow2` or `.img` download link |
 
 Default disk sizes range from 12 GB (Alpine) to 64 GB (macOS, Windows 10/11). You can set a different size when creating a system and enlarge it later.
@@ -121,8 +125,7 @@ The window has three parts: a sidebar with your systems, the details of the sele
 - **New system**: create a system from the catalog or from a custom ISO link.
 - A search box and the list of installed systems, each with a status dot (running, paused, off).
 - **Restore from backup**: pick a `.tar` backup from your backups folder and restore it.
-- **ZeroVM folder**, **Download logos**, **Logo folder**, **Delete logos**, **Resource usage**, **Set up environment**, **Uninstall completely**, **Exit**.
-- A language selector (Türkçe / English).
+- **ZeroVM folder**, **Download logos**, **Logo folder**, **Delete logos**, **Resource usage**, **Settings** (language, ZeroVM folder with native folder picker, default RAM/CPU/port, dependency check), **Uninstall completely**, **Exit**.
 
 **System page**
 
@@ -400,9 +403,11 @@ Sanallaştırmayı kendisi yapmaz: asıl işi [QEMU](https://www.qemu.org/) yapa
 
 ## Özellikler
 
-- 36 işletim sisteminin **tek tıkla kurulumu**; ayrıca bağlantısını verebildiğiniz her ISO.
+- 45 işletim sisteminin (macOS, Windows, Linux, BSD, Android, iOS) **tek tıkla kurulumu**; ayrıca bağlantısını verebildiğiniz her ISO.
+- **İlk açılış Karşılama ve Kurulum Sihirbazı**: işletim sistemi, CPU, RAM, GPU ve sanallaştırma/KVM bilgilerini algılar, bağımlılıkları (`✓` / `✗`) kontrol eder, hangi VM'lerin akıcı çalışacağını gösterir, ZeroVM klasörünü seçtirir ve yalnızca eksik bağımlılıkları tek seferlik kurar (sonraki açılışlarda bir daha sormaz).
 - Aynı veriyi paylaşan **iki arayüz**: tarayıcıdaki GUI ve terminal menüsü.
-- **Otomatik ortam kurulumu**: Docker'ı (Windows'ta WSL2'yi de) sizin için kurar ve başlatır.
+- **Otomatik ortam kurulumu**: Docker'ı, Windows'ta WSL2 + Ubuntu-22.04 KVM + QEMU/OVMF/noVNC paketlerini ve Linux paketlerini (Ubuntu/Debian/Arch/Fedora/openSUSE/Alpine/Gentoo/NixOS) kurar ve başlatır.
+- **Android ve iOS VM desteği**: Android (Bliss OS 16/15/14, Android-x86 9.0/8.1) Windows'ta gerçek WSL2 `/dev/kvm` + QEMU hızlandırmasıyla; iOS ise yerel VM altyapılarıyla (`atomsprout/vphone-windows` / `YahiaAngelo/vphone-linux` ve `mada-02/iOS-Emulator` `qemu-ios`) çalışır.
 - **Güç kontrolü**: başlat, güvenli kapat, yeniden başlat, duraklat, devam ettir ve zorla kapat.
 - Sistem başına **donanım ayarları**: RAM, CPU çekirdeği, disk boyutu (büyütülebilir), portlar, ek port yönlendirme, not ve görünen ad.
 - **Anlık görüntüler**, **klonlar** ve geri yüklenebilen **`.tar` yedekleri**.
@@ -423,6 +428,8 @@ Sanallaştırmayı kendisi yapmaz: asıl işi [QEMU](https://www.qemu.org/) yapa
 | **Windows** | Windows 11 Pro, Windows 10 Pro, Windows 10 LTSC, Windows 8.1 Pro, Windows 7 Ultimate |
 | **Linux** | Ubuntu Desktop, Ubuntu Server, Kubuntu, Xubuntu, Linux Mint, Zorin OS, Debian, Fedora, Arch Linux, CachyOS, Manjaro, Gentoo, NixOS, Kali Linux, Tails, openSUSE, MX Linux, AlmaLinux, Rocky Linux, CentOS, Slackware, Alpine Linux, ZimaOS |
 | **BSD** | FreeBSD 15.1, OpenBSD 8.0, NetBSD 11.1 (resmi AMD64 ISO'ları) |
+| **Android** | Bliss OS 16 (Android 13), Bliss OS 15 (Android 12L), Bliss OS 14 (Android 11), Android-x86 9.0 (Pie), Android-x86 8.1 (Oreo) |
+| **iOS** | iOS 27 (iPhone 16 · `vphone`), iOS 27.1 (iPhone Duo · `vphone`), iPadOS 27 (iPad mini · `vphone`), iPhone OS / iOS 1–7 (`qemu-ios`) |
 | **Özel** | Doğrudan indirilebilen herhangi bir `.iso`, `.qcow2` veya `.img` bağlantısı |
 
 Varsayılan disk boyutları 12 GB (Alpine) ile 64 GB (macOS, Windows 10/11) arasındadır. Sistemi oluştururken farklı bir boyut seçebilir, sonradan büyütebilirsiniz.
@@ -484,8 +491,7 @@ Pencerenin üç bölümü vardır: sistemlerinizin listelendiği kenar çubuğu,
 - **Yeni sistem**: katalogdan ya da özel bir ISO bağlantısından sistem oluşturur.
 - Arama kutusu ve kurulu sistemlerin listesi; her birinin durum noktası vardır (çalışıyor, duraklatıldı, kapalı).
 - **Yedekten geri yükle**: yedekler klasörünüzden bir `.tar` yedeği seçip geri yükler.
-- **ZeroVM klasörü**, **Logoları indir**, **Logo klasörü**, **Logoları sil**, **Kaynak kullanımı**, **Ortamı kur**, **Tamamen kaldır**, **Çıkış**.
-- Dil seçici (Türkçe / English).
+- **ZeroVM klasörü**, **Logoları indir**, **Logo klasörü**, **Logoları sil**, **Kaynak kullanımı**, **Ayarlar** (dil, dosya gezginiyle ZeroVM klasörü seçimi, varsayılan RAM/CPU/port, bağımlılık kontrolü), **Tamamen kaldır**, **Çıkış**.
 
 **Sistem sayfası**
 
