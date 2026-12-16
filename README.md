@@ -38,7 +38,8 @@ It is a thin management layer: the actual virtualization is done by [QEMU](https
 ## Features
 
 - **One-click installs** of 45 operating systems (macOS, Windows, Linux, BSD, Android, iOS), plus any ISO you can link to.
-- **First-launch Welcome & Setup Wizard**: detects OS, CPU, RAM, GPU, virtualization/KVM, checks dependencies (`✓` / `✗`), recommends which VMs will run smoothly, lets you pick the ZeroVM folder, and installs missing dependencies once (never asks again afterward).
+- **First-launch Welcome & Setup Wizard**: detects OS, CPU, RAM, GPU, virtualization/KVM, checks dependencies (`✓` / `✗`), recommends which VMs will run smoothly, lets you pick the ZeroVM folder (with native file explorer picker), shows live download progress bars, and installs missing dependencies in one single-UAC flow (asks to reboot once at the end if needed, and never asks again afterward).
+- **Windows 7 Legacy Compatibility**: Windows 7 Ultimate automatically uses `DISK_TYPE=ide`, `BOOT_MODE=windows_legacy`, and `VERSION=7u` to avoid missing CD/DVD/USB 3.0 driver errors during setup.
 - **Two front ends** that share the same data: a browser-based GUI and a terminal menu.
 - **Automatic environment setup**: installs and starts Docker, WSL2 + Ubuntu-22.04 KVM + QEMU/OVMF/noVNC (on Windows), and required Linux packages (Ubuntu/Debian/Arch/Fedora/openSUSE/Alpine/Gentoo/NixOS).
 - **Android & iOS VM support**: Android (Bliss OS 16/15/14, Android-x86 9.0/8.1) runs with real WSL2 `/dev/kvm` + QEMU acceleration on Windows; iOS runs via native VM backends (`atomsprout/vphone-windows` / `YahiaAngelo/vphone-linux` for iOS 27 / iPadOS 27 and `mada-02/iOS-Emulator` `qemu-ios` for iPhone OS / iOS 1–7).
@@ -190,9 +191,10 @@ Everything ZeroVM stores lives in one folder, `~/ZeroVM` by default:
 ├── snapshots/      one folder per system, one subfolder per snapshot
 ├── backups/        .tar backups
 ├── icons/          OS logos (.svg / .png / .webp / .jpg)
-└── tools/          local iOS VM backends (vphone, qemu-ios)
+├── tools/          local iOS VM backends (vphone, qemu-ios)
 ├── registry.json   which system lives where
-├── settings.json   interface language
+├── settings.json   interface language & app defaults
+├── .welcome_done   marker: welcome wizard completed
 └── .env_ready      marker: environment setup finished
 ```
 
@@ -310,6 +312,8 @@ Setting rules: RAM and CPU cannot exceed what your computer has; disks can only 
 | No sound in the browser | Open noVNC's *Settings → Advanced → Audio* in the tab. |
 | Delete / uninstall reports files that could not be removed | Close programs using the folder, start Docker so ZeroVM can remove root-owned files, then try again, or delete the listed folders manually. |
 | A logo is missing after **Download logos** | Not every distribution has a logo in the public icon sets. Add your own file to `~/ZeroVM/icons` (see [OS logos](#os-logos)). |
+| Android 13 (Bliss OS 16) freezes on boot | In the boot menu, select **No Hardware Acceleration** (or wait for software rendering fallback). |
+| Reusing an already downloaded ISO | Copy your `.iso` into the VM's storage folder (`~/ZeroVM/vms/<vm_id>/`) as `custom.iso` before starting. |
 
 ## Limitations
 
@@ -409,7 +413,8 @@ Sanallaştırmayı kendisi yapmaz: asıl işi [QEMU](https://www.qemu.org/) yapa
 ## Özellikler
 
 - 45 işletim sisteminin (macOS, Windows, Linux, BSD, Android, iOS) **tek tıkla kurulumu**; ayrıca bağlantısını verebildiğiniz her ISO.
-- **İlk açılış Karşılama ve Kurulum Sihirbazı**: işletim sistemi, CPU, RAM, GPU ve sanallaştırma/KVM bilgilerini algılar, bağımlılıkları (`✓` / `✗`) kontrol eder, hangi VM'lerin akıcı çalışacağını gösterir, ZeroVM klasörünü seçtirir ve yalnızca eksik bağımlılıkları tek seferlik kurar (sonraki açılışlarda bir daha sormaz).
+- **İlk açılış Karşılama ve Kurulum Sihirbazı**: işletim sistemi, CPU, RAM, GPU ve sanallaştırma/KVM bilgilerini algılar, bağımlılıkları (`✓` / `✗`) kontrol eder, hangi VM'lerin akıcı çalışacağını gösterir, ZeroVM klasörünü dosya gezginiyle seçtirir, canlı indirme ilerleme çubukları gösterir ve yalnızca eksik bağımlılıkları tek UAC onaylı tek terminal akışında kurar (gerekirse en sonda bir kez yeniden başlatma ister, sonraki açılışlarda bir daha sormaz).
+- **Windows 7 Legacy Uyumluluğu**: Windows 7 Ultimate kurulumda eksik CD/DVD/USB 3.0 sürücüsü hatasını önlemek için otomatik olarak `DISK_TYPE=ide`, `BOOT_MODE=windows_legacy` ve `VERSION=7u` kullanır.
 - Aynı veriyi paylaşan **iki arayüz**: tarayıcıdaki GUI ve terminal menüsü.
 - **Otomatik ortam kurulumu**: Docker'ı, Windows'ta WSL2 + Ubuntu-22.04 KVM + QEMU/OVMF/noVNC paketlerini ve Linux paketlerini (Ubuntu/Debian/Arch/Fedora/openSUSE/Alpine/Gentoo/NixOS) kurar ve başlatır.
 - **Android ve iOS VM desteği**: Android (Bliss OS 16/15/14, Android-x86 9.0/8.1) Windows'ta gerçek WSL2 `/dev/kvm` + QEMU hızlandırmasıyla; iOS ise yerel VM altyapılarıyla (`atomsprout/vphone-windows` / `YahiaAngelo/vphone-linux` ve `mada-02/iOS-Emulator` `qemu-ios`) çalışır.
@@ -561,9 +566,10 @@ ZeroVM'in sakladığı her şey tek klasörde durur; varsayılan olarak `~/ZeroV
 ├── snapshots/      her sistem için bir klasör, her anlık görüntü için bir alt klasör
 ├── backups/        .tar yedekleri
 ├── icons/          işletim sistemi logoları (.svg / .png / .webp / .jpg)
-└── tools/          yerel iOS VM araçları (vphone, qemu-ios)
+├── tools/          yerel iOS VM araçları (vphone, qemu-ios)
 ├── registry.json   hangi sistemin nerede olduğu
-├── settings.json   arayüz dili
+├── settings.json   arayüz dili ve uygulama varsayılanları
+├── .welcome_done   işaret: karşılama sihirbazı tamamlandı
 └── .env_ready      işaret: ortam kurulumu tamamlandı
 ```
 
@@ -681,6 +687,8 @@ Ayar kuralları: RAM ve CPU bilgisayarınızdakini aşamaz; diskler yalnızca b�
 | Tarayıcıda ses yok | Sekmede noVNC'nin *Settings → Advanced → Audio* seçeneğini açın. |
 | Silme / kaldırma bazı dosyaların silinemediğini söylüyor | Klasörü kullanan programları kapatın, ZeroVM root'a ait dosyaları silebilsin diye Docker'ı başlatın ve tekrar deneyin ya da listelenen klasörleri elle silin. |
 | **Logoları indir**'den sonra bir logo eksik | Her dağıtımın herkese açık simge setlerinde logosu yoktur. Kendi dosyanızı `~/ZeroVM/icons` klasörüne ekleyin (bkz. [İşletim sistemi logoları](#işletim-sistemi-logoları)). |
+| Android 13 (Bliss OS 16) açılışta takılıyor | Açılış menüsünde **No Hardware Acceleration** seçeneğini seçin. |
+| İndirilmiş bir ISO'yu tekrar indirmeden kullanma | `.iso` dosyanızı VM klasörünün (`~/ZeroVM/vms/<vm_id>/`) içine **`custom.iso`** adıyla kopyalayıp başlatın. |
 
 ## Sınırlamalar
 
