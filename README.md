@@ -1,4 +1,4 @@
-# ZeroV
+# ZeroVM
 
 A universal virtual machine manager for Linux and Windows hosts. ZeroVM installs and runs **macOS, Windows, Linux, BSD, Android and iOS** virtual machines (via Docker/QEMU, WSL2 KVM + QEMU for Android on Windows, and native `vphone` / `qemu-ios` for iOS), and manages them from either a **local web interface** or an **interactive terminal menu**.
 
