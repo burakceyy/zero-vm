@@ -1,6 +1,6 @@
 # ZeroVM
 
-A universal virtual machine manager for Linux and Windows hosts. ZeroVM installs and runs **macOS, Windows, Linux and BSD** virtual machines inside Docker containers, and manages them from either a **local web interface** or an **interactive terminal menu**.
+A universal virtual machine manager for Linux and Windows hosts. ZeroVM installs and runs **macOS, Windows, Linux, BSD, Android and iOS** virtual machines (via Docker/QEMU, WSL2 KVM + QEMU for Android on Windows, and native `vphone` / `qemu-ios` for iOS), and manages them from either a **local web interface** or an **interactive terminal menu**.
 
 It is a thin management layer: the actual virtualization is done by [QEMU](https://www.qemu.org/) inside the community images [`dockurr/macos`](https://github.com/dockur/macos), [`dockurr/windows`](https://github.com/dockur/windows) and [`qemux/qemu`](https://github.com/qemus/qemu). ZeroVM takes care of Docker setup, ports, disks, snapshots, backups, shared folders and clean-up, so you never have to write a `docker run` command yourself.
 
@@ -74,7 +74,7 @@ Some systems print a login hint when started, for example Arch Linux (`arch` / `
 
 **Host operating system**
 
-- Linux (Ubuntu, Debian, Arch and Fedora get fully automatic setup; other distributions need Docker installed manually), or
+- Linux (Ubuntu, Debian, Arch, Fedora, openSUSE and Alpine get automatic setup; Gentoo and NixOS get guided instructions), or
 - Windows 10/11 with virtualization enabled in the BIOS/UEFI (ZeroVM sets up WSL2 and Docker Desktop for you).
 
 macOS hosts are not supported.
@@ -102,7 +102,7 @@ macOS hosts are not supported.
 python3 zerovm_gui.py
 ```
 
-Your browser opens automatically on a private local address. Click **Set up environment** the first time to install Docker (Linux asks for your password through `pkexec`; Windows asks for administrator permission and may need a reboot).
+Your browser opens automatically on a private local address. On the first launch, the **Welcome & First-Time Setup** screen checks your hardware and dependencies, lets you choose your language and ZeroVM folder, and installs missing requirements with one click (later launches go straight to your VMs; you can re-check dependencies anytime under **Settings**).
 
 **Terminal menu**
 
@@ -190,6 +190,7 @@ Everything ZeroVM stores lives in one folder, `~/ZeroVM` by default:
 ├── snapshots/      one folder per system, one subfolder per snapshot
 ├── backups/        .tar backups
 ├── icons/          OS logos (.svg / .png / .webp / .jpg)
+└── tools/          local iOS VM backends (vphone, qemu-ios)
 ├── registry.json   which system lives where
 ├── settings.json   interface language
 └── .env_ready      marker: environment setup finished
@@ -294,8 +295,8 @@ Setting rules: RAM and CPU cannot exceed what your computer has; disks can only 
 
 | Problem | What to do |
 | --- | --- |
-| *"Docker is running but you lack access permission"* | Run **Set up environment** once, then log out and back in so your user is in the `docker` group. |
-| *"Docker not found"* | Press **Set up environment** (GUI) or start the terminal version; both install Docker. On unsupported Linux distributions install Docker from your distribution's documentation. |
+| *"Docker is running but you lack access permission"* | Open **Settings → Check / Install Dependencies** once, then log out and back in so your user is in the `docker` group. |
+| *"Docker not found"* | Open **Settings → Check / Install Dependencies** (GUI) or start the terminal version; both install Docker. On unsupported Linux distributions install Docker from your distribution's documentation. |
 | Windows: Docker Desktop installed but nothing works | Restart the computer, open Docker Desktop once, wait until it says it is running, then start ZeroVM again. |
 | Everything is very slow | KVM is off. On Linux make sure `/dev/kvm` exists and your user is in the `kvm` group (log out and in after setup). On Windows enable virtualization in the BIOS and nested virtualization for WSL2. |
 | *"Port … is unavailable, … will be used"* | Informational. Another program or system uses that port; ZeroVM chose the next free one. |
@@ -332,7 +333,7 @@ zerovm_gui.py   web interface (a self-contained copy of the same logic plus a
 | --- | --- |
 | `GET /` | The single-page interface |
 | `GET /api/state` | Systems, catalog, backups, busy flag, log, logo list |
-| `POST /api/action` | `{action, id, data}`: create, web, rdp, stop, kill, pause, unpause, restart, delete, clone, snap_take, snap_restore, snap_delete, settings, backup, restore, logs, stats, update, cleanup, open_shared, open_storage, open_backups, open_home, open_icons, fetch_icons, delete_icons, set_lang, setup, uninstall, quit |
+| `POST /api/action` | `{action, id, data}`: create, web, rdp, stop, kill, pause, unpause, restart, delete, clone, snap_take, snap_restore, snap_delete, settings, save_app_settings, welcome_install, refresh_welcome, pick_home, clear_log, backup, restore, logs, stats, update, cleanup, open_shared, open_storage, open_backups, open_home, open_icons, fetch_icons, delete_icons, set_lang, setup, uninstall, quit |
 | `POST /upload?id=&name=` | Upload a file into a system's shared folder |
 | `GET /download?id=&name=` | Download a file from a system's shared folder |
 | `GET /icon?key=` | Serve a logo |
@@ -372,7 +373,7 @@ ZeroVM is only a management tool. It does not contain, distribute or license any
 
 # ZeroVM (Türkçe)
 
-Linux ve Windows bilgisayarlar için evrensel bir sanal makine yöneticisi. ZeroVM **macOS, Windows, Linux ve BSD** sistemlerini Docker konteynerlerinde kurar ve çalıştırır; hepsini **yerel bir web arayüzünden** ya da **etkileşimli bir terminal menüsünden** yönetmenizi sağlar.
+Linux ve Windows bilgisayarlar için evrensel bir sanal makine yöneticisi. ZeroVM **macOS, Windows, Linux, BSD, Android ve iOS** sistemlerini (Docker/QEMU, Windows'ta Android için WSL2 KVM + QEMU ve iOS için yerel `vphone` / `qemu-ios` üzerinden) kurar ve çalıştırır; hepsini **yerel bir web arayüzünden** ya da **etkileşimli bir terminal menüsünden** yönetmenizi sağlar.
 
 Sanallaştırmayı kendisi yapmaz: asıl işi [QEMU](https://www.qemu.org/) yapar ve topluluk imajları [`dockurr/macos`](https://github.com/dockur/macos), [`dockurr/windows`](https://github.com/dockur/windows) ve [`qemux/qemu`](https://github.com/qemus/qemu) içinde çalışır. ZeroVM; Docker kurulumunu, portları, diskleri, anlık görüntüleri, yedekleri, paylaşımlı klasörleri ve temizliği üstlenir, böylece tek bir `docker run` komutu yazmanız gerekmez.
 
@@ -440,7 +441,7 @@ Bazı sistemler başlatılırken giriş ipucu yazdırır; örneğin Arch Linux (
 
 **Ana sistem (host)**
 
-- Linux (Ubuntu, Debian, Arch ve Fedora'da tam otomatik kurulum vardır; diğer dağıtımlarda Docker'ı elle kurmanız gerekir) veya
+- Linux (Ubuntu, Debian, Arch, Fedora, openSUSE ve Alpine'da otomatik kurulum vardır; Gentoo ve NixOS'ta yönlendirmeli kurulum sunulur) veya
 - BIOS/UEFI'de sanallaştırma açık Windows 10/11 (WSL2 ve Docker Desktop'ı ZeroVM sizin için kurar).
 
 macOS ana sistem olarak desteklenmez.
@@ -468,7 +469,7 @@ macOS ana sistem olarak desteklenmez.
 python3 zerovm_gui.py
 ```
 
-Tarayıcınız özel bir yerel adreste otomatik açılır. İlk seferde Docker'ı kurmak için **Ortamı kur**'a basın (Linux `pkexec` ile parolanızı sorar; Windows yönetici izni ister ve yeniden başlatma gerekebilir).
+Tarayıcınız özel bir yerel adreste otomatik açılır. İlk açılışta **Karşılama ve İlk Kurulum** ekranı donanımınızı ve bağımlılıklarınızı kontrol eder, dil ve ZeroVM klasörünü seçtirip eksikleri tek tıkla kurar (sonraki açılışlarda doğrudan sanal makineler açılır; bağımlılıkları istediğiniz zaman **Ayarlar** içinden yeniden kontrol edebilirsiniz).
 
 **Terminal menüsü**
 
@@ -556,6 +557,7 @@ ZeroVM'in sakladığı her şey tek klasörde durur; varsayılan olarak `~/ZeroV
 ├── snapshots/      her sistem için bir klasör, her anlık görüntü için bir alt klasör
 ├── backups/        .tar yedekleri
 ├── icons/          işletim sistemi logoları (.svg / .png / .webp / .jpg)
+└── tools/          yerel iOS VM araçları (vphone, qemu-ios)
 ├── registry.json   hangi sistemin nerede olduğu
 ├── settings.json   arayüz dili
 └── .env_ready      işaret: ortam kurulumu tamamlandı
@@ -660,8 +662,8 @@ Ayar kuralları: RAM ve CPU bilgisayarınızdakini aşamaz; diskler yalnızca b�
 
 | Sorun | Ne yapmalı |
 | --- | --- |
-| *"Docker çalışıyor ama erişim izni yok"* | **Ortamı kur**'u bir kez çalıştırın, sonra kullanıcınızın `docker` grubuna girmesi için oturumu kapatıp açın. |
-| *"Docker bulunamadı"* | **Ortamı kur**'a basın (GUI) ya da terminal sürümünü başlatın; ikisi de Docker'ı kurar. Desteklenmeyen Linux dağıtımlarında Docker'ı dağıtımınızın belgelerine göre kurun. |
+| *"Docker çalışıyor ama erişim izni yok"* | **Ayarlar → Bağımlılıkları Kontrol Et / Kur**'u bir kez çalıştırın, sonra kullanıcınızın `docker` grubuna girmesi için oturumu kapatıp açın. |
+| *"Docker bulunamadı"* | **Ayarlar → Bağımlılıkları Kontrol Et / Kur**'a basın (GUI) ya da terminal sürümünü başlatın; ikisi de Docker'ı kurar. Desteklenmeyen Linux dağıtımlarında Docker'ı dağıtımınızın belgelerine göre kurun. |
 | Windows: Docker Desktop kuruldu ama hiçbir şey çalışmıyor | Bilgisayarı yeniden başlatın, Docker Desktop'ı bir kez açın, çalıştığını yazana kadar bekleyin, sonra ZeroVM'i tekrar başlatın. |
 | Her şey çok yavaş | KVM kapalı. Linux'ta `/dev/kvm` dosyasının var olduğundan ve kullanıcınızın `kvm` grubunda olduğundan emin olun (kurulumdan sonra oturumu kapatıp açın). Windows'ta BIOS'ta sanallaştırmayı ve WSL2 için iç içe sanallaştırmayı açın. |
 | *"… portu kullanılamıyor, … kullanılacak"* | Bilgilendirme. O portu başka bir program ya da sistem kullanıyor; ZeroVM bir sonraki boş portu seçti. |
@@ -698,7 +700,7 @@ zerovm_gui.py   web arayüzü (aynı mantığın bağımsız bir kopyası, küç
 | --- | --- |
 | `GET /` | Tek sayfalık arayüz |
 | `GET /api/state` | Sistemler, katalog, yedekler, meşgul bayrağı, günlük, logo listesi |
-| `POST /api/action` | `{action, id, data}`: create, web, rdp, stop, kill, pause, unpause, restart, delete, clone, snap_take, snap_restore, snap_delete, settings, backup, restore, logs, stats, update, cleanup, open_shared, open_storage, open_backups, open_home, open_icons, fetch_icons, delete_icons, set_lang, setup, uninstall, quit |
+| `POST /api/action` | `{action, id, data}`: create, web, rdp, stop, kill, pause, unpause, restart, delete, clone, snap_take, snap_restore, snap_delete, settings, save_app_settings, welcome_install, refresh_welcome, pick_home, clear_log, backup, restore, logs, stats, update, cleanup, open_shared, open_storage, open_backups, open_home, open_icons, fetch_icons, delete_icons, set_lang, setup, uninstall, quit |
 | `POST /upload?id=&name=` | Bir sistemin paylaşım klasörüne dosya yükler |
 | `GET /download?id=&name=` | Bir sistemin paylaşım klasöründen dosya indirir |
 | `GET /icon?key=` | Bir logoyu sunar |
