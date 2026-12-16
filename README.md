@@ -210,7 +210,9 @@ Default web (noVNC) ports depend on the platform and are changed automatically w
 | Windows | 8007 | RDP 3389 |
 | Linux | 8008 | VNC 5901 |
 | BSD | 8009 | VNC 5901 |
-| Custom | 8010 | VNC 5901 |
+| Android | 8010 | VNC 5901 |
+| iOS | — | Native GPU window (Vulkan / OpenGL) |
+| Custom | 8011 | VNC 5901 |
 
 When you create a system ZeroVM picks ports that are not used by any other installed system and are currently free on your computer. You can change every port in **Settings** (allowed range 1024–65535) and add extra forwards such as `2222:22,8080:80` (host port : guest port), for example to reach an SSH server in the guest at `127.0.0.1:2222`.
 
@@ -232,6 +234,8 @@ How to reach it from inside the guest:
 | Linux | `sudo mkdir -p /mnt/shared && sudo mount -t 9p -o trans=virtio shared /mnt/shared` |
 | macOS | Run `sudo -S mount_9p shared` in Terminal, then open it from Finder → Go → Computer |
 | BSD | Not supported |
+| Android | `su -c "mkdir -p /mnt/shared && mount -t 9p -o trans=virtio shared /mnt/shared"` |
+| iOS | Not supported |
 
 Systems that were started before sharing was enabled need one restart. Sharing can be switched off per system in **Settings**. Uploads never overwrite an existing file; a name like `file (1).txt` is used instead. Symbolic links are skipped when copying folders.
 
@@ -577,7 +581,9 @@ Varsayılan web (noVNC) portları platforma göre değişir ve doluysa otomatik 
 | Windows | 8007 | RDP 3389 |
 | Linux | 8008 | VNC 5901 |
 | BSD | 8009 | VNC 5901 |
-| Özel | 8010 | VNC 5901 |
+| Android | 8010 | VNC 5901 |
+| iOS | — | Yerel GPU penceresi (Vulkan / OpenGL) |
+| Özel | 8011 | VNC 5901 |
 
 Sistem oluştururken ZeroVM, kurulu diğer sistemlerin kullanmadığı ve bilgisayarınızda o an boş olan portları seçer. Tüm portları **Ayarlar**'dan değiştirebilirsiniz (izin verilen aralık 1024–65535). Ayrıca `2222:22,8080:80` gibi ek yönlendirmeler (ana sistem portu : sanal sistem portu) ekleyebilirsiniz; örneğin sanal sistemdeki bir SSH sunucusuna `127.0.0.1:2222` üzerinden ulaşmak için.
 
@@ -599,6 +605,8 @@ Sanal sistemin içinden erişim:
 | Linux | `sudo mkdir -p /mnt/shared && sudo mount -t 9p -o trans=virtio shared /mnt/shared` |
 | macOS | Terminal'de `sudo -S mount_9p shared` çalıştırın, sonra Finder → Git → Bilgisayar'dan açın |
 | BSD | Desteklenmez |
+| Android | `su -c "mkdir -p /mnt/shared && mount -t 9p -o trans=virtio shared /mnt/shared"` |
+| iOS | Desteklenmez |
 
 Paylaşım özelliğinden önce başlatılmış sistemlerin bir kez yeniden başlatılması gerekir. Paylaşım, **Ayarlar**'dan sistem bazında kapatılabilir. Yüklemeler var olan bir dosyanın üzerine yazmaz; bunun yerine `dosya (1).txt` gibi bir ad kullanılır. Klasörler kopyalanırken sembolik bağlantılar atlanır.
 
