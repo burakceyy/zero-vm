@@ -361,7 +361,7 @@ ZeroVM is only a management tool. It does not contain, distribute or license any
 - The OS and distribution names and logos belong to their respective owners. Logos are not bundled with ZeroVM; they are downloaded on your request from public icon sets, or supplied by you, and are used only to label your own virtual machines.
 - The Docker images used (`dockurr/macos`, `dockurr/windows`, `qemux/qemu`) are third-party projects with their own licenses and terms.
 
-**License**: not yet specified. Add a `LICENSE` file before publishing the repository.
+**License**: GPL-3.0
 
 [↑ Türkçe sürüm aşağıda / Turkish version below](#türkçe)
 
@@ -728,6 +728,6 @@ ZeroVM yalnızca bir yönetim aracıdır. Hiçbir işletim sistemini içermez, d
 - İşletim sistemi ve dağıtım adları ile logoları ilgili sahiplerine aittir. Logolar ZeroVM ile birlikte gelmez; isteğiniz üzerine herkese açık simge setlerinden indirilir ya da sizin tarafınızdan sağlanır ve yalnızca kendi sanal makinelerinizi etiketlemek için kullanılır.
 - Kullanılan Docker imajları (`dockurr/macos`, `dockurr/windows`, `qemux/qemu`) kendi lisansları ve koşulları olan üçüncü taraf projelerdir.
 
-**Lisans**: henüz belirtilmedi. Depoyu yayınlamadan önce bir `LICENSE` dosyası ekleyin.
+**Lisans**: GPL-3.0
 
 [↑ English version above](#zerovm)
