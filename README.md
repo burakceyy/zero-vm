@@ -1,6 +1,6 @@
 <div align="center">
 
-# ZeroAmk
+# ZeroVM
 
 **One tool to install, run and manage macOS, Windows, Linux, BSD, Android and iOS virtual machines.**
 
