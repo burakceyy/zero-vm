@@ -4,11 +4,11 @@
 
 **One tool to install, run and manage macOS, Windows, Linux, BSD, Android and iOS virtual machines.**
 
-[](#legal-notes)
-[](#requirements)
-[](#requirements)
-[](#supported-systems)
-[](#features)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](#legal-notes)
+[![Python](https://img.shields.io/badge/python-3.8%2B-3776AB?logo=python&logoColor=white)](#requirements)
+[![Hosts](https://img.shields.io/badge/hosts-Linux%20%7C%20Windows%20%7C%20macOS-success)](#requirements)
+[![Guests](https://img.shields.io/badge/guests-59%20systems-orange)](#supported-systems)
+[![Dependencies](https://img.shields.io/badge/third--party%20packages-none-lightgrey)](#features)
 
 **Languages:** English (this page) · [Türkçe](#türkçe)
 
@@ -107,17 +107,17 @@ Some systems print a login hint when started, for example Arch Linux (`arch` / `
 | Windows | [`dockurr/windows`](https://github.com/dockur/windows) (x86-64), `dockurr/windows-arm` (ARM64) | noVNC, RDP | Yes |
 | Linux, BSD, Custom | [`qemux/qemu`](https://github.com/qemus/qemu) (x86-64), `qemux/qemu-arm` (ARM64) | noVNC / VNC | Yes |
 | Android | Windows host with WSL2 KVM: QEMU inside WSL2 + websockify/noVNC. Other hosts: `qemux/qemu` | noVNC / VNC | No on Windows with WSL2 KVM, otherwise yes |
-| iOS | `vphone-windows` (Windows), `vphone-linux` (Linux/other), `qemu-ios` | Native window (Vulkan / OpenGL) | No  |
+| iOS | `vphone-windows` (Windows), `vphone-linux` (Linux/other), `qemu-ios` | Native window (Vulkan / OpenGL) | No |
 
 ```mermaid
 flowchart LR
-    GUI["zerovm_gui.pyweb interface"] --> CORE
-    CLI["zerovm.pyterminal menu"] --> CORE
-    CORE{{"ZeroVM coreports · disks · config · snapshots"}}
-    CORE --> D["Dockerdockurr/macos · dockurr/windows(-arm) · qemux/qemu(-arm)"]
-    CORE --> N["Native QEMU + HVFIntel macOS"]
-    CORE --> W["WSL2 KVM + QEMUAndroid on Windows"]
-    CORE --> I["vphone / qemu-iosiOS and iPadOS"]
+    GUI["zerovm_gui.py<br/>web interface"] --> CORE
+    CLI["zerovm.py<br/>terminal menu"] --> CORE
+    CORE{{"ZeroVM core<br/>ports · disks · config · snapshots"}}
+    CORE --> D["Docker<br/>dockurr/macos · dockurr/windows(-arm) · qemux/qemu(-arm)"]
+    CORE --> N["Native QEMU + HVF<br/>Intel macOS"]
+    CORE --> W["WSL2 KVM + QEMU<br/>Android on Windows"]
+    CORE --> I["vphone / qemu-ios<br/>iOS and iPadOS"]
 ```
 
 ## Requirements
@@ -610,13 +610,13 @@ Bazı sistemler başlatılırken giriş ipucu yazdırır; örneğin Arch Linux (
 
 ```mermaid
 flowchart LR
-    GUI["zerovm_gui.pyweb arayüzü"] --> CORE
-    CLI["zerovm.pyterminal menüsü"] --> CORE
-    CORE{{"ZeroVM çekirdeğiportlar · diskler · ayarlar · anlık görüntüler"}}
-    CORE --> D["Dockerdockurr/macos · dockurr/windows(-arm) · qemux/qemu(-arm)"]
-    CORE --> N["Yerel QEMU + HVFIntel macOS"]
-    CORE --> W["WSL2 KVM + QEMUWindows'ta Android"]
-    CORE --> I["vphone / qemu-iosiOS ve iPadOS"]
+    GUI["zerovm_gui.py<br/>web arayüzü"] --> CORE
+    CLI["zerovm.py<br/>terminal menüsü"] --> CORE
+    CORE{{"ZeroVM çekirdeği<br/>portlar · diskler · ayarlar · anlık görüntüler"}}
+    CORE --> D["Docker<br/>dockurr/macos · dockurr/windows(-arm) · qemux/qemu(-arm)"]
+    CORE --> N["Yerel QEMU + HVF<br/>Intel macOS"]
+    CORE --> W["WSL2 KVM + QEMU<br/>Windows'ta Android"]
+    CORE --> I["vphone / qemu-ios<br/>iOS ve iPadOS"]
 ```
 
 ## Gereksinimler
