@@ -1,0 +1,1202 @@
+"""ZeroVM web arayüzü (zerovm_core modülüne bağımlıdır)."""
+import contextlib
+import http.server
+import json
+import os
+import platform
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+
+import zerovm_core as core
+from zerovm_core import *
+
+
+LINUX_PACKAGES = {
+    "ubuntu": "apt-get update && apt-get install -y docker.io && (apt-get install -y freerdp3-x11 || apt-get install -y freerdp2-x11 || true)",
+    "debian": "apt-get update && apt-get install -y docker.io && (apt-get install -y freerdp3-x11 || apt-get install -y freerdp2-x11 || true)",
+    "arch": "pacman -Syu --noconfirm docker freerdp",
+    "fedora": "dnf install -y moby-engine freerdp",
+    "opensuse": "zypper install -y docker freerdp",
+    "alpine": "apk add --no-cache docker freerdp",
+}
+
+
+_NEED_REBOOT = False
+
+
+def stream(cmd):
+    print("$ " + " ".join(cmd[:3]) + " ...")
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+    proc = subprocess.Popen(
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace", creationflags=flags
+    )
+    for line in proc.stdout:
+        print(line, end="")
+    return proc.wait()
+
+
+core.STREAM_FN = stream
+
+
+def setup_linux():
+    distro = get_os_info()[1]
+    if shutil.which("docker"):
+        install = "true"
+    elif distro in LINUX_PACKAGES:
+        install = LINUX_PACKAGES[distro]
+    else:
+        print(tr("[!] {}: otomatik kurulum yok. Docker'ı dağıtımınızın belgelerine göre kurun.").format(distro))
+        return
+    if not shutil.which("pkexec"):
+        print(tr("[!] 'pkexec' bulunamadı. İlk kurulumu terminalde zerovm.py ile yapın."))
+        return
+    script = f"""set -e
+{install}
+if command -v systemctl >/dev/null; then systemctl enable --now docker
+else rc-update add docker default; rc-service docker start; fi
+usermod -aG docker "$1"
+if getent group kvm >/dev/null; then usermod -aG kvm "$1"; fi
+"""
+    if stream(["pkexec", "sh", "-c", script, "sh", getpass.getuser()]) == 0:
+        os.makedirs(core.HOME_DIR, exist_ok=True)
+        with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
+            f.write("ok")
+        print(tr("\n[+] Kurulum tamam. Grup izinleri için OTURUMU KAPATIP AÇIN, sonra ZeroVM'i yeniden başlatın."))
+    else:
+        print(tr('\n[!] Kurulum tamamlanamadı.'))
+
+
+def setup_windows(rec_ram, rec_cpu):
+    global _NEED_REBOOT
+    _NEED_REBOOT = False
+    _ensure_docker_in_path()
+    print(tr('[*] İlk kurulum: gerekli program ve bağımlılıklar kontrol ediliyor...'))
+    config_changed = _ensure_wsl_nested_virtualization(rec_ram, rec_cpu)
+    if config_changed:
+        print(tr('[*] .wslconfig içine nestedVirtualization=true eklendi; WSL yeniden başlatılıyor...'))
+
+    need_wsl = not _wsl_ready()
+    need_docker = not shutil.which("docker")
+    docker_inst = _prepare_docker_installer() if need_docker else ""
+
+    ps_lines = []
+    if need_wsl:
+        ps_lines += [
+            "dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart | Out-Null",
+            "if ($LASTEXITCODE -eq 3010) { $needReboot = $true }",
+            "dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart | Out-Null",
+            "if ($LASTEXITCODE -eq 3010) { $needReboot = $true }",
+            "wsl.exe --install --no-distribution",
+            "if ($LASTEXITCODE -eq 3010) { $needReboot = $true }",
+        ]
+    if need_docker and docker_inst:
+        esc_inst = docker_inst.replace("'", "''")
+        ps_lines += [
+            f"$dp = Start-Process '{esc_inst}' -ArgumentList 'install','--quiet','--accept-license' -Wait -PassThru",
+            "if ($dp.ExitCode -eq 3010) { $needReboot = $true } elseif ($dp.ExitCode -ne 0) { $exitCode = $dp.ExitCode }",
+        ]
+
+    need_reboot = False
+    if ps_lines:
+        print(tr('[*] Tek yönetici onayı ile WSL2 / Docker kurulumu yapılıyor...'))
+        ok, reboot_flag = _run_elevated_ps(ps_lines)
+        if reboot_flag:
+            need_reboot = True
+        _ensure_docker_in_path()
+        if need_docker and not shutil.which("docker") and shutil.which("winget"):
+            stream(["winget", "install", "-e", "--id", "Docker.DockerDesktop",
+                    "--accept-package-agreements", "--accept-source-agreements"])
+            _ensure_docker_in_path()
+        if not ok and need_docker and not shutil.which("docker"):
+            print(tr('[!] Docker Desktop kurulamadı.'))
+
+    wsl_ok = False
+    if _wsl_ready():
+        if config_changed:
+            subprocess.run(["wsl", "--shutdown"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(2)
+        distro = ensure_wsl_ubuntu()
+        wsl_ok = bool(distro) and ensure_wsl_qemu(distro)
+    else:
+        need_reboot = True
+
+    exe = r"C:\Program Files\Docker\Docker\Docker Desktop.exe"
+    docker_ok = False
+    if not need_reboot and os.path.exists(exe):
+        docker_ok = ensure_docker(["docker"], timeout=120)
+        if not docker_ok and need_docker:
+            need_reboot = True
+
+    _enable_docker_autostart_windows()
+
+    if need_reboot:
+        _NEED_REBOOT = True
+        os.makedirs(core.HOME_DIR, exist_ok=True)
+        with open(core.WELCOME_DONE_FLAG, "w", encoding="utf-8") as f:
+            f.write("reboot")
+        _WELCOME_CACHE.clear()
+        print(tr('[+] Tüm bileşenler kuruldu! Etkinleşmesi için bilgisayarı şimdi BİR KEZ yeniden başlatın.'))
+        return
+
+    if wsl_ok or docker_ok or shutil.which("docker"):
+        os.makedirs(core.HOME_DIR, exist_ok=True)
+        with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
+            f.write("ok")
+        if os.path.isfile(core.WELCOME_DONE_FLAG):
+            try:
+                os.remove(core.WELCOME_DONE_FLAG)
+            except OSError:
+                pass
+        _WELCOME_CACHE.clear()
+        print(tr('[+] İlk kurulum tamamlandı. Bir sonraki açılışta tekrar sorulmayacak.'))
+
+
+def setup_macos():
+    _ensure_docker_in_path()
+    print(tr('[*] Tüm macOS bağımlılıkları kuruluyor (Homebrew, Docker, QEMU, FreeRDP)...'))
+    has_brew = _install_homebrew_macos()
+    if has_brew:
+        pkgs = []
+        if not shutil.which("qemu-system-x86_64") or not shutil.which("qemu-system-aarch64"):
+            pkgs.append("qemu")
+        if not shutil.which("websockify"):
+            pkgs.append("websockify")
+        if not native_novnc_dir():
+            pkgs.append("novnc")
+        if not find_rdp_bin():
+            pkgs.append("freerdp")
+        if pkgs:
+            print(tr('[*] Homebrew üzerinden QEMU / noVNC / websockify kuruluyor...'))
+            stream(["brew", "install", *pkgs])
+        if not shutil.which("docker") and not os.path.exists("/Applications/Docker.app"):
+            print(tr('[*] Homebrew üzerinden Docker Desktop kuruluyor...'))
+            stream(["brew", "install", "--cask", "docker"])
+            _ensure_docker_in_path()
+    if not shutil.which("docker") and not os.path.exists("/Applications/Docker.app"):
+        _install_docker_dmg_macos(gui=True)
+        _ensure_docker_in_path()
+    if not shutil.which("docker") and not os.path.exists("/Applications/Docker.app"):
+        print(tr("[!] macOS üzerinde Docker bulunamadı. Homebrew ile 'brew install --cask docker' çalıştırın veya Docker Desktop kurun."))
+        return
+    if ensure_docker(["docker"], timeout=120):
+        os.makedirs(core.HOME_DIR, exist_ok=True)
+        with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
+            f.write("ok")
+        if os.path.isfile(core.WELCOME_DONE_FLAG):
+            try:
+                os.remove(core.WELCOME_DONE_FLAG)
+            except OSError:
+                pass
+        _WELCOME_CACHE.clear()
+
+
+if check_macos_hvf():
+            print(tr('[+] macOS Hypervisor.framework (HVF) AKTİF! kurulu sistemler için yerel QEMU yolunu kullanacak.'))
+            if not check_docker_kvm(force=True):
+                print(tr('[i] Docker Desktop /dev/kvm sunmuyor; macOS kurulumu yavaş olabilir, sonraki başlatmalarda HVF kullanılır.'))
+            print(tr('[+] İlk kurulum tamamlandı. Bir sonraki açılışta tekrar sorulmayacak.'))
+
+
+def first_run_setup():
+    if os.path.exists(core.ENV_READY_FLAG):
+        return
+    cpu, ram = get_host_specs()
+    if os.name == "nt":
+        setup_windows(max(4, ram // 2), max(2, cpu // 2))
+    elif sys.platform == "darwin":
+        setup_macos()
+    else:
+        setup_linux()
+
+
+def docker_running(docker):
+    try:
+        return subprocess.run(docker + ["info"], capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _win_docker_proc_running():
+    flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+    res = subprocess.run(
+        ["tasklist", "/FI", "IMAGENAME eq Docker Desktop.exe", "/NH"],
+        capture_output=True, text=True, creationflags=flags
+    )
+    return "docker desktop.exe" in (res.stdout or "").lower()
+
+
+def _win_start_docker_desktop(exe):
+    flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
+             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    subprocess.Popen([exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, creationflags=flags)
+
+
+def ensure_docker(docker, timeout=180):
+    """Docker kapalıysa başlatır ve hazır olana kadar bekler."""
+    if os.name == "nt":
+        _ensure_wsl_nested_virtualization()
+        _enable_docker_autostart_windows()
+    if sys.platform == "darwin":
+        _ensure_docker_login_item_macos()
+    if docker_running(docker):
+        return True
+    exe = None
+    if os.name == "nt":
+        exe = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Docker", "Docker", "Docker Desktop.exe")
+        if not os.path.exists(exe):
+            print(tr("[!] Docker Desktop bulunamadı. 'Ortamı Kur' düğmesine basın."))
+            return False
+        print(tr('[*] Docker Desktop başlatılıyor, hazır olması bekleniyor...'))
+        _win_start_docker_desktop(exe)
+    elif sys.platform == "darwin":
+        _ensure_docker_in_path()
+        if not os.path.exists("/Applications/Docker.app") and not shutil.which("docker"):
+            print(tr("[!] Docker Desktop bulunamadı. 'Ortamı Kur' düğmesine basın."))
+            return False
+        if os.path.exists("/Applications/Docker.app"):
+            print(tr('[*] Docker Desktop başlatılıyor, hazır olması bekleniyor...'))
+            subprocess.Popen(["open", "-a", "Docker"])
+            # Docker'ı otomatik başlatmaya çalış (kullanıcı girişi sırasında)
+            try:
+                subprocess.run(["osascript", "-e", 'tell application "System Events" to make login item at end with properties {name:"Docker", path:"/Applications/Docker.app", hidden:false}'],
+                             capture_output=True, text=True, timeout=10)
+            except Exception:
+                pass
+        else:
+            print(tr("[!] Docker servisi başlatılamadı."))
+            return False
+    else:
+        if not shutil.which("docker"):
+            print(tr("[!] Docker kurulu değil. 'Ortamı Kur' düğmesine basın."))
+            return False
+        if shutil.which("systemctl"):
+            active, start = ["systemctl", "is-active", "--quiet", "docker"], ["systemctl", "start", "docker"]
+        else:
+            active, start = ["rc-service", "docker", "status"], ["rc-service", "docker", "start"]
+        try:
+            if subprocess.run(active, capture_output=True).returncode == 0:
+                print(tr("[!] Docker çalışıyor ama erişim izni yok. 'Ortamı Kur'a basın; kurduysanız oturumu kapatıp açın."))
+                return False
+            print(tr('[*] Docker servisi başlatılıyor...'))
+            if subprocess.run(["pkexec"] + start).returncode != 0:
+                print(tr('[!] Docker servisi başlatılamadı.'))
+                return False
+        except OSError as e:
+            print(tr('[!] Docker servisi başlatılamadı: {}').format(e))
+            return False
+    started_at = time.time()
+    retried = False
+    end = started_at + timeout
+    while time.time() < end:
+        if docker_running(docker):
+            print(tr('[+] Docker hazır!'))
+            return True
+        if os.name == "nt" and exe and not retried and (time.time() - started_at) >= 20:
+            if not _win_docker_proc_running() or (time.time() - started_at) >= 45:
+                retried = True
+                print(tr('[i] Docker Desktop yanıt vermiyor, yeniden başlatılıyor...'))
+                flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+                for proc_name in ("Docker Desktop.exe", "com.docker.backend.exe"):
+                    subprocess.run(["taskkill", "/F", "/IM", proc_name],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+                time.sleep(2)
+                _win_start_docker_desktop(exe)
+        time.sleep(2)
+    print(tr('[!] Docker zamanında yanıt vermedi. Docker Desktop penceresini kontrol edip tekrar deneyin.'))
+    return False
+
+
+PAGE = r"""<!doctype html><html lang="__LANG__"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>ZeroVM</title>
+<style>
+:root{color-scheme:dark light;--bg:#111317;--side:#16181d;--surf:#1a1d23;--hover:#22262d;--line:#2a2f38;--text:#e7e9ec;--mute:#8d95a1;--a:#6ea8fe;--a-ink:#0b1220;--ok:#43b581;--warn:#d9a441;--bad:#ea6a73;--mono:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace}
+@media(prefers-color-scheme:light){:root{--bg:#f6f7f9;--side:#eceef2;--surf:#fff;--hover:#e4e7ed;--line:#d8dce3;--text:#1b1e24;--mute:#68707d;--a:#2b6cdf;--a-ink:#fff;--ok:#1f9d63;--warn:#b7791f;--bad:#c93c47}}
+*{box-sizing:border-box;margin:0}
+body{font:14px/1.45 "Segoe UI Variable Text","Segoe UI",-apple-system,"SF Pro Text",Inter,Roboto,"Helvetica Neue",sans-serif;background:var(--bg);color:var(--text);display:grid;grid-template-columns:264px 1fr;height:100vh;-webkit-font-smoothing:antialiased}
+body.bye{display:grid;grid-template-columns:1fr;place-items:center;color:var(--mute)}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+:focus-visible{outline:2px solid var(--a);outline-offset:2px}
+
+/* kenar çubuğu */
+aside{background:var(--side);border-right:1px solid var(--line);padding:18px 12px 12px;display:flex;flex-direction:column;min-height:0}
+.brand{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:600;padding:0 6px 16px;letter-spacing:.01em}
+.mark{width:14px;height:19px;border:2.5px solid var(--a);border-radius:50%}
+aside .wide{width:100%;justify-content:center}
+#q{margin:10px 0 0}
+#list{flex:1;overflow:auto;margin:10px -4px 0;padding:0 4px;min-height:80px}
+.vm{display:grid;grid-template-columns:30px 1fr;gap:11px;align-items:center;padding:9px 10px;border-radius:7px;cursor:pointer;position:relative}
+.vm:hover{background:var(--hover)}
+.vm.on{background:var(--hover)}.vm.on::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--a)}
+.osi{position:relative;display:inline-grid;place-items:center;flex:none;width:30px;height:30px;border-radius:8px;font-weight:700;font-size:13px;line-height:1;color:var(--c);background:color-mix(in srgb,var(--c) 20%,transparent);border:1px solid color-mix(in srgb,var(--c) 38%,transparent);user-select:none}
+.osi.lg{width:48px;height:48px;border-radius:12px;font-size:21px}
+.osi img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:17%;border-radius:inherit;background:var(--surf)}
+.osi.has{color:transparent}
+.osi .dot{position:absolute;right:-4px;bottom:-4px;width:11px;height:11px;border:2px solid var(--side)}
+.vm:hover .osi .dot,.vm.on .osi .dot{border-color:var(--hover)}
+.pick{display:flex;align-items:center;gap:10px;margin-top:4px}.pick select{margin:0;flex:1}.pick:empty{display:none}
+.head{display:flex;align-items:center;gap:14px}
+.vm b{font-weight:500;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vm small{display:flex;justify-content:space-between;gap:8px;color:var(--mute);font-size:12px}
+.foot{border-top:1px solid var(--line);margin:8px -12px 0;padding:12px 12px 0;display:flex;flex-direction:column;gap:2px}
+.restore{display:grid;grid-template-columns:1fr auto;gap:6px;margin-bottom:8px}
+.restore select{margin:0}
+.lbl{font-size:12px;color:var(--mute);margin:0 2px 5px}
+.nav{width:100%;justify-content:flex-start;border-color:transparent;background:transparent;color:var(--mute)}
+.nav:not(:disabled):hover{color:var(--text)}
+.nav.danger{color:var(--bad)}
+
+/* düğmeler ve alanlar */
+button,.btn{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border:1px solid var(--line);background:var(--surf);color:var(--text);border-radius:6px;font:inherit;cursor:pointer;text-decoration:none;white-space:nowrap;transition:background .12s,border-color .12s}
+button:not(:disabled):hover,.btn:hover{background:var(--hover)}
+button:disabled{opacity:.45;cursor:progress}
+.primary,.primary:not(:disabled):hover{background:var(--a);border-color:var(--a);color:var(--a-ink);font-weight:600}
+.primary:not(:disabled):hover{filter:brightness(1.1)}
+.ghost{background:transparent;border-color:transparent}
+.danger{color:var(--bad)}
+.ghost.danger:not(:disabled):hover{background:color-mix(in srgb,var(--bad) 13%,transparent)}
+.ico{width:30px;height:30px;padding:0;justify-content:center;background:transparent;border-color:transparent;color:var(--mute)}
+.ico:not(:disabled):hover{color:var(--text)}.ico.danger:not(:disabled):hover{color:var(--bad)}
+input,select{width:100%;height:34px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:0 10px;font:inherit;margin-top:4px}
+input:focus-visible,select:focus-visible{outline-offset:-1px;border-color:var(--a)}
+input[type=file]{display:none}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--mute);opacity:.55;flex:none}
+.running{background:var(--ok);opacity:1}.paused,.restarting{background:var(--warn);opacity:1}
+
+/* ana alan */
+main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.scroll{flex:1;overflow:auto;padding:28px 36px}
+#view{max-width:980px}
+.head h2{font-size:24px;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}
+.sub{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;margin-top:6px;color:var(--mute);font-size:12.5px}
+.badge{display:inline-flex;align-items:center;gap:7px;padding:2px 10px 2px 8px;border:1px solid var(--line);border-radius:99px;color:var(--text);background:var(--surf)}
+.path{font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:20px 0}
+.sp{flex:1}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
+.panel{background:var(--surf);border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
+.panel.over{border-color:var(--a)}
+.panel>header{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:46px;padding:7px 10px 7px 16px;border-bottom:1px solid var(--line)}
+.panel h3{font-size:13.5px;font-weight:600}
+.panel .body{padding:4px 16px 14px}
+.kv{display:grid;grid-template-columns:104px 1fr;column-gap:12px}
+.kv dt,.kv dd{padding:8px 0;border-top:1px solid var(--line);margin:0}
+.kv dt{color:var(--mute)}.kv dt:first-of-type,.kv dt:first-of-type+dd{border-top:0}
+.ports{display:flex;flex-wrap:wrap;gap:2px 16px}.ports code,.mono{font-family:var(--mono);font-size:13px}
+.item{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:40px;border-top:1px solid var(--line)}
+.item:first-child{border-top:0}
+.item .acts{display:flex;flex:none}
+.empty{color:var(--mute);padding:12px 0 2px}
+.drop{margin-top:10px;border:1px dashed var(--line);border-radius:8px;padding:14px;text-align:center;color:var(--mute)}
+.panel.over .drop{border-color:var(--a)}
+.drop .btn{margin-top:8px;color:var(--text)}
+.help{display:block;margin-top:10px;color:var(--mute);font-size:12.5px;white-space:pre-line}
+.tools{margin-top:24px}.tools .bar{margin:8px 0 0}
+.welcome{padding:72px 0;max-width:420px}.welcome h2{font-size:22px;font-weight:600}.welcome p{color:var(--mute);margin:8px 0 20px}
+body.onboard{display:block;overflow:auto}
+body.onboard aside,body.onboard main{display:none}
+#welcome-screen{max-width:960px;margin:0 auto;padding:36px 24px}
+#welcome-screen[hidden]{display:none}
+#welcome-screen .top{display:flex;align-items:center;gap:14px;margin-bottom:18px}
+#welcome-screen .top select{width:auto;min-width:140px}
+#w-log{margin-top:16px;background:var(--side);border:1px solid var(--line);border-radius:10px;height:140px}
+.pbar{margin:10px 20px 6px;display:flex;flex-direction:column;gap:5px}
+.pbar[hidden]{display:none}
+#welcome-screen .pbar{margin:14px 0 0}
+.pbar-meta{display:flex;justify-content:space-between;font-size:12px;color:var(--mute);font-family:var(--mono)}
+.pbar-track{height:8px;border-radius:99px;background:var(--line);overflow:hidden}
+.pbar-fill{height:100%;width:0%;background:var(--a);transition:width .25s ease}
+
+/* günlük */
+#con{border-top:1px solid var(--line);background:var(--side)}
+#con summary{display:flex;align-items:center;gap:10px;list-style:none;cursor:pointer;padding:9px 20px;font-size:13px;font-weight:600;user-select:none}
+#con summary::-webkit-details-marker{display:none}
+#con summary::before{content:"";width:6px;height:6px;border-right:1.6px solid var(--mute);border-bottom:1.6px solid var(--mute);transform:rotate(-45deg);transition:transform .15s}
+#con[open] summary::before{transform:rotate(45deg)}
+pre{font:12px/1.55 var(--mono);height:170px;overflow:auto;white-space:pre-wrap;color:var(--mute);padding:4px 20px 14px}
+.spin{width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--a);border-radius:50%;animation:s .8s linear infinite}
+.spin[hidden]{display:none}@keyframes s{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.spin{animation-duration:3s}}
+
+/* pencere */
+dialog{margin:auto;background:var(--surf);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:0;width:min(460px,92vw);max-height:90vh;overflow:auto}
+dialog::backdrop{background:#0008}
+dialog h3{font-size:16px;font-weight:600;padding:20px 22px 0}
+dialog form{padding:6px 22px 20px}
+dialog label{display:block;color:var(--mute);font-size:12.5px;margin-top:12px}
+dialog [hidden]{display:none}
+dialog .trio{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+dialog .duo{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+dialog details.hw{margin-top:14px;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+dialog details.hw summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--text);user-select:none}
+dialog .bar{justify-content:flex-end;margin:22px 0 0}
+
+@media(max-width:760px){body{display:block;height:auto}aside{border-right:0;border-bottom:1px solid var(--line)}main{display:block}.scroll{padding:20px 16px}}
+</style><body class="__ONBOARD__">
+<aside>
+<div class="brand"><span class="mark"></span>ZeroVM</div>
+<button class="primary wide" data-i="plus" onclick="newVM()">Yeni sistem</button>
+<input id="q" type="search" placeholder="Sistem ara" aria-label="Sistem ara" oninput="draw()">
+<div id="list"></div>
+<nav class="foot">
+ <div class="lbl">Yedekten geri yükle</div>
+ <div class="restore"><select id="bk" aria-label="Yedek"></select><button onclick="restoreBk()" data-i="undo">Yükle</button></div>
+ <button class="nav" data-i="folder" onclick="act('open_home')">ZeroVM klasörü</button>
+ <button class="nav" data-i="up" onclick="act('fetch_icons')">Logoları indir</button>
+ <button class="nav" data-i="disc" onclick="act('open_icons')">Logo klasörü</button>
+ <button class="nav" data-i="trash" onclick="ask('Tüm logolar silinecek (harf rozetine dönülür).')&&act('delete_icons')">Logoları sil</button>
+ <button class="nav" data-i="chart" onclick="act('stats')">Kaynak kullanımı</button>
+ <button class="nav" data-i="sliders" onclick="appSettings()">Ayarlar</button>
+ <button class="nav danger" data-i="trash" onclick="ask('ZeroVM klasöründeki her şey silinecek: sistemler, diskler, anlık görüntüler, paylaşılan dosyalar, yedekler ve logolar!')&&act('uninstall')">Tamamen kaldır</button>
+ <button class="nav" data-i="power" onclick="act('quit')">Çıkış</button>
+</nav>
+</aside>
+<main><div class="scroll"><div id="view"></div></div>
+<details id="con" open><summary>Günlük<i id="busy" class="spin" hidden></i><span class="sp"></span><button type="button" class="ghost" style="padding:2px 8px;font-size:12px" onclick="event.preventDefault();event.stopPropagation();act('clear_log')">Temizle</button></summary><div id="pbar" class="pbar" hidden><div class="pbar-meta"><span id="pbar-lbl"></span><span id="pbar-pct"></span></div><div class="pbar-track"><div id="pbar-fill" class="pbar-fill"></div></div></div><pre id="log"></pre></details></main>
+<div id="welcome-screen" hidden></div>
+<dialog id="dlg"></dialog>
+<script>
+const T=new URLSearchParams(location.search).get('token'),$=i=>document.getElementById(i);
+const LANG="__LANG__";
+const EN_JS={"Temizle": "Clear","Bilgisayarı Yeniden Başlat": "Restart Computer","Bilgisayar yeniden başlatılacak.": "The computer will be restarted.","Kurulum Dizini (isteğe bağlı)": "Install Directory (optional)","Varsayılan": "Default","Akıcı": "Smooth","Yavaş (KVM kapalı / düşük kaynak)": "Slow (KVM off / low resources)","Kısıtlı (16 GB+ RAM & Vulkan GPU önerilir)": "Limited (16 GB+ RAM & Vulkan GPU recommended)","Genel Ayarlar": "General Settings","Varsayılan RAM (GB)": "Default RAM (GB)","Varsayılan CPU": "Default CPU","Başlangıç Web Portu": "Base Web Port","Bağımlılıkları Kontrol Et / Kur": "Check / Install Dependencies","ZeroVM Karşılama ve İlk Kurulum": "ZeroVM Welcome & First-Time Setup","Sistem Özellikleri": "System Specifications","Gerekli Programlar ve Bağımlılıklar": "Required Programs & Dependencies","Akıcı Çalışacak Sanal Makineler": "Smoothly Supported Virtual Machines","Kurulum Konumu": "Installation Directory","ZeroVM Klasörü": "ZeroVM Folder","Klasör Seç...": "Browse...","Eksikleri Kur ve Başla": "Install Missing & Start","Başla": "Start","Kurulum tamamlandığında bu ekran bir daha gösterilmez.": "Once setup completes, this screen will not be shown again.","Yenile": "Refresh","Dil": "Language","İşletim Sistemi": "Operating System","Ekran Kartı": "Graphics (GPU)","Sanallaştırma": "Virtualization","AKTİF": "ACTIVE","KAPALI": "OFF","Bilinmiyor": "Unknown","Yeni sistem": "New system","Sistem ara": "Search systems","Yedekten geri yükle": "Restore from backup","Yedek": "Backup","Yükle": "Restore","ZeroVM klasörü": "ZeroVM folder","Logoları indir": "Download logos","Logo klasörü": "Logo folder","Logoları sil": "Delete logos","Kaynak kullanımı": "Resource usage","Ortamı kur": "Set up environment","Tamamen kaldır": "Uninstall completely","Çıkış": "Exit","Günlük": "Log","Henüz sistem yok.": "No systems yet.","Eşleşen sistem yok.": "No matching systems.","Henüz sistem yok": "No systems yet","Bir işletim sistemi seçerek ilk sanal makinenizi kurun.": "Install your first virtual machine by choosing an operating system.","Çalışıyor": "Running","Duraklatıldı": "Paused","Yeniden başlıyor": "Restarting","Kapalı": "Off","Başlat": "Start","Kapat": "Shut down","Yeniden başlat": "Restart","Devam ettir": "Resume","Duraklat": "Pause","Zorla kapat": "Force shut down","Donanım": "Hardware","Ayarlar": "Settings","Bellek": "Memory","İşlemci": "Processor","Portlar": "Ports","Yönlendirme": "Forwarding","yok": "none","Not": "Note","Anlık görüntüler": "Snapshots","Görüntü al": "Take snapshot","Henüz anlık görüntü yok.": "No snapshots yet.","Geri dön": "Revert","Sil": "Delete","Dosya paylaşımı": "File sharing","Klasörü aç": "Open folder","Dosyaları buraya bırakın": "Drop files here","Dosya seç": "Choose files","İndir": "Download","Araçlar": "Tools","Klonla": "Clone","Yedek al": "Back up","Günlükleri göster": "Show logs","Depolama klasörü": "Storage folder","İmajı güncelle": "Update image","ISO temizle": "Clean up ISO","Sistemi sil": "Delete system","Vazgeç": "Cancel","Kaydet": "Save","Oluştur": "Create","Ad": "Name","Yönlendirme (2222:22)": "Forwarding (2222:22)","Paylaşım": "Sharing","Açık": "On","Platform": "Platform","Özel ISO": "Custom ISO","Sürüm": "Version","Sistem adı": "System name","ISO bağlantısı (URL)": "ISO link (URL)","Web portu": "Web port","RDP portu": "RDP port","VNC portu": "VNC port","Yedek yok": "No backups","Yedek yok.": "No backups.","Anlık görüntü adı": "Snapshot name","Klonun adı": "Name of the clone","Klon": "Clone","ZeroVM kapatıldı. Sekmeyi kapatabilirsiniz.": "ZeroVM has been shut down. You can close this tab.",
+"QEMU Donanım": "QEMU Hardware",
+"QEMU Donanım Türleri": "QEMU Hardware Types",
+"Disk Denetleyici": "Disk Controller",
+"Ekran Kartı (VGA)": "Graphics (VGA)",
+"Ağ Kartı (NIC)": "Network Adapter (NIC)",
+"Önyükleme (Boot)": "Boot Mode",
+"Makine / Yonga Seti": "Machine / Chipset",
+"CPU Türü": "CPU Type",
+"USB Denetleyici": "USB Controller",
+"Ses Kartı": "Sound Card",
+"Ek QEMU Argümanları": "Extra QEMU Arguments",
+"Mimari": "Architecture",
+"Linux & BSD (ARM64)": "Linux & BSD (ARM64)",
+"Windows 11 (ARM64)": "Windows 11 (ARM64)",
+"Akıcı (yerel ARM64 KVM)": "Smooth (native ARM64 KVM)",
+"Yavaş (TCG çapraz emülasyon / KVM kapalı)": "Slow (TCG cross-emulation / KVM off)",
+"Çapraz mimari emülasyonu: Seçilen mimari ana sistemden farklı olduğu için KVM olmadan (TCG) YAVAŞ çalışacaktır.": "Cross-architecture emulation: Because the selected architecture differs from the host, it will run SLOWLY without KVM (TCG).",
+"Çapraz mimari (yavaş TCG modu)": "Cross-arch (slow TCG mode)",
+"Ağ Erişimi": "Network Access",
+"Yalnızca Localhost (127.0.0.1)": "Localhost Only (127.0.0.1)",
+"Yerel Ağda Aç (LAN - Aynı modeme bağlı herkes erişebilir)": "Open on Local Network (LAN - anyone on the same router can access)",
+"Yerel Ağda Aç (LAN)": "Open on Local Network (LAN)",
+"Yerel Ağ": "Local Network",
+"Otomatik / Varsayılan": "Auto / Default"," Devam edilsin mi?": " Continue?","için işlem yapılacak.": "will be affected.","ZeroVM klasöründeki her şey silinecek: sistemler, diskler, anlık görüntüler, paylaşılan dosyalar, yedekler ve logolar!": "Everything in the ZeroVM folder will be deleted: systems, disks, snapshots, shared files, backups and logos!","Tüm logolar silinecek (harf rozetine dönülür).": "All logos will be deleted (letter badges return).","Zorla kapatmak veri kaybettirebilir.": "Forcing a shutdown may cause data loss.","Kurulum tamamen bittiyse silin.": "Delete only if the installation has fully finished.","Sistem ve anlık görüntüleri silinecek.": "The system and its snapshots will be deleted."};
+const t=s=>LANG==='en'&&EN_JS[s]!==undefined?EN_JS[s]:s;
+const RX=[[/^(\d+) çekirdek$/,'$1 cores'],[/^([\d.]+) GB kullanılıyor, (\d+) GB ayrıldı$/,'$1 GB used, $2 GB allocated']];
+function trDom(root){
+ if(LANG!=='en')return;
+ const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),list=[];
+ while(w.nextNode())list.push(w.currentNode);
+ for(const n of list){const p=n.parentNode;if(!p||['PRE','SCRIPT','STYLE','TEXTAREA'].includes(p.nodeName))continue;
+  const raw=n.nodeValue,s=raw.trim();if(!s)continue;
+  let r=EN_JS[s];if(r===undefined)for(const [re,to] of RX)if(re.test(s)){r=s.replace(re,to);break}
+  if(r!==undefined)n.nodeValue=raw.replace(s,r)}
+ root.querySelectorAll('[placeholder],[title],[aria-label]').forEach(e=>['placeholder','title','aria-label'].forEach(a=>{const v=e.getAttribute(a);if(v!==null&&EN_JS[v]!==undefined)e.setAttribute(a,EN_JS[v])}))}
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const ST={running:'Çalışıyor',paused:'Duraklatıldı',restarting:'Yeniden başlıyor'};
+const P={
+ play:'<polygon points="7 4 20 12 7 20 7 4"/>',stop:'<rect x="5" y="5" width="14" height="14" rx="2"/>',
+ refresh:'<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',pause:'<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',
+ monitor:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+ sliders:'<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+ copy:'<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+ save:'<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>',up:'<path d="M12 15V4M7 9l5-5 5 5M4 21h16"/>',
+ plus:'<path d="M12 5v14M5 12h14"/>',camera:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+ folder:'<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+ trash:'<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',term:'<path d="M4 17l6-5-6-5M12 19h8"/>',
+ chart:'<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>',power:'<path d="M12 3v9M6.4 6.4a8 8 0 1 0 11.2 0"/>',
+ undo:'<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',box:'<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
+ disc:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/>',drive:'<rect x="3" y="14" width="18" height="6" rx="2"/><path d="M3 14l3-9h12l3 9M7 17h.01"/>'};
+const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+const LG={macos:['#8a93a6','M'],windows:['#2d7fd3','W'],android:['#3ddc84','A'],ios:['#111827','iOS'],ubuntu:['#e2622a','U'],ubuntus:['#e2622a','U'],kubuntu:['#2f8fd0','K'],xubuntu:['#4a6fd8','X'],
+ mint:['#6bb34a','M'],zorin:['#2f9fd8','Z'],debian:['#c2335a','D'],fedora:['#3c6eb4','F'],arch:['#2a9ad4','A'],cachy:['#2fb5a0','C'],manjaro:['#35b57a','M'],
+ gentoo:['#7a6bb8','G'],nixos:['#5277c3','N'],kali:['#3a6ea5','K'],tails:['#8a63d2','T'],suse:['#4fae3c','S'],mx:['#6b7686','MX'],alma:['#2f8f9d','A'],
+ rocky:['#10b981','R'],centos:['#9a52c0','C'],slack:['#5c6aa0','S'],alpine:['#2377bd','A'],zima:['#3b82f6','Z'],freebsd:['#c4343c','F'],openbsd:['#d9a21b','O'],netbsd:['#e67e22','N']};
+const osi=(id,name,fam,cls='',inner='')=>{const k=String(id).replace(/_klon\d+$/,'').replace(/_arm64$/,'').replace(/^[a-z]+_/,'');
+ const [c,t]=(fam==='macos'||fam==='windows'||fam==='android'||fam==='ios'?LG[fam]:fam==='custom'?null:LG[k])||['#7b8494',String(name||'?').trim().charAt(0).toUpperCase()];
+ const ik=fam==='macos'||fam==='windows'||fam==='android'||fam==='ios'?fam:k,img=(S.icons||[]).includes(ik)?`<img src="/icon?token=${T}&key=${encodeURIComponent(ik)}&v=${S.iconv||0}" alt="" onload="this.parentNode.classList.add('has')" onerror="this.remove()">`:'';
+ return `<span class="osi ${cls}" style="--c:${c}">${esc(t)}${img}${inner}</span>`};
+document.querySelectorAll('[data-i]').forEach(e=>e.insertAdjacentHTML('afterbegin',ic(e.dataset.i)));
+document.documentElement.lang=LANG;trDom(document.body);
+let S={vms:[],catalog:[],backups:[]},sel=null,last='';
+const ask=m=>confirm(t(m)+t(' Devam edilsin mi?'));
+async function setLang(l){if(await act('set_lang',{lang:l}))location.reload()}
+async function api(url,opt={}){const r=await fetch(url,{...opt,headers:{'X-Token':T}});const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+async function pickHome(targetId='w-home',applyHome=true){try{const el=$(targetId);const r=await api('/api/action',{method:'POST',body:JSON.stringify({action:'pick_home',id:null,data:{current:el?.value||'',apply:applyHome}})});if(r.path&&el)el.value=r.path;if(applyHome)poll()}catch(e){alert(e.message)}}
+async function act(action,data,id=sel){return api('/api/action',{method:'POST',body:JSON.stringify({action,id:['create','restore','stats','setup','save_app_settings','welcome_install','refresh_welcome','pick_home','clear_log','reboot_pc','uninstall','quit','open_backups','open_home','open_icons','fetch_icons','delete_icons','set_lang'].includes(action)?null:id,data})}).then(r=>{if(action==='quit'){document.body.className='bye';document.body.textContent=t('ZeroVM kapatıldı. Sekmeyi kapatabilirsiniz.');return true}poll();return true}).catch(e=>{alert(e.message);return false})}
+async function poll(){try{S=await api('/api/state');draw()}catch(e){}}
+function named(action,title,value){const n=prompt(t(title),value);if(n)act(action,{name:n})}
+function restoreBk(){$('bk').value?act('restore',{name:$('bk').value}):alert(t('Yedek yok.'))}
+const panel=(title,action,body,attrs='')=>`<section class="panel" ${attrs}><header><h3>${title}</h3>${action}</header><div class="body">${body}</div></section>`;
+function drawProg(p,prefix='pbar'){const box=$(prefix);if(!box)return;if(!p||!p.active){box.hidden=true;return}box.hidden=false;$(prefix+'-lbl').textContent=p.label||'';$(prefix+'-pct').textContent=p.total_mb>0?`${p.pct}% (${p.done_mb} / ${p.total_mb} MB)`:`${p.done_mb} MB`;$(prefix+'-fill').style.width=(p.total_mb>0?p.pct:35)+'%'}
+function draw(){draw0();trDom(document.body)}
+function draw0(){
+ $('log').textContent=S.log;$('log').scrollTop=1e9;$('busy').hidden=!S.busy;
+ drawProg(S.progress,'pbar');drawProg(S.progress,'w-pbar');
+ if($('w-log')){$('w-log').textContent=S.log;$('w-log').scrollTop=1e9}
+ document.querySelectorAll('button').forEach(b=>b.disabled=S.busy);
+ const key=JSON.stringify([S.first_run,S.welcome,S.vms,S.backups,S.busy,sel,$('q').value,S.icons,S.iconv]);if(key===last)return;last=key;
+ document.body.classList.toggle('onboard',!!S.first_run);
+ $('welcome-screen').hidden=!S.first_run;
+ if(S.first_run&&S.welcome){
+  const w=S.welcome,sp=w.specs,allOk=w.deps.every(d=>d.ok);
+  const depRows=w.deps.map(d=>`<div class="item"><span>${esc(d.name)}</span><strong style="color:${d.ok?'#22c55e':'#ef4444'}">${d.ok?'✓':'✗'}</strong></div>`).join('');
+  const recRows=w.recs.map(r=>`<div class="item"><span>${esc(r.name)}</span><small style="color:${r.ok?'#22c55e':'#f59e0b'}">${r.ok?'✓':'!'} ${esc(t(r.note))}</small></div>`).join('');
+  $('welcome-screen').innerHTML=`<div class="top"><div class="brand" style="padding:0"><span class="mark"></span>ZeroVM</div><div><h2>ZeroVM Karşılama ve İlk Kurulum</h2><div class="sub"><span>Kurulum tamamlandığında bu ekran bir daha gösterilmez.</span></div></div><span class="sp"></span><select id="lang" aria-label="Dil / Language" onchange="setLang(this.value)"><option value="tr">Türkçe</option><option value="en">English</option></select><button class="ghost" onclick="act('refresh_welcome')">${ic('refresh')}Yenile</button></div>
+  <div class="cols">
+   ${panel('Sistem Özellikleri','',`<dl class="kv"><dt>İşletim Sistemi</dt><dd>${esc(sp.os)}</dd><dt>İşlemci</dt><dd>${esc(sp.cpu_name)} (${sp.cpu_cores})</dd><dt>Bellek</dt><dd>${sp.ram_gb} GB</dd><dt>Ekran Kartı</dt><dd>${esc(sp.gpu_name==='Bilinmiyor'?t('Bilinmiyor'):sp.gpu_name)}</dd><dt>Sanallaştırma</dt><dd>${sp.kvm?t('AKTİF'):t('KAPALI')}</dd></dl>`)}
+   ${panel('Gerekli Programlar ve Bağımlılıklar','',depRows)}
+   ${panel('Akıcı Çalışacak Sanal Makineler','',recRows)}
+   ${panel('Kurulum Konumu','',`<label style="display:block;margin:8px 0">ZeroVM Klasörü<div style="display:flex;gap:8px;margin-top:6px"><input id="w-home" value="${esc(sp.home_dir)}" style="flex:1;margin:0"><button type="button" onclick="pickHome()">${ic('folder')}Klasör Seç...</button></div></label><div class="bar" style="margin:12px 0 0"><button class="primary" onclick="act('welcome_install',{home_dir:$('w-home').value})">${ic('play')}${allOk?'Başla':'Eksikleri Kur ve Başla'}</button>${w.need_reboot?`<button class="ghost" onclick="ask('Bilgisayar yeniden başlatılacak.')&&act('reboot_pc')">${ic('refresh')}Bilgisayarı Yeniden Başlat</button>`:''}</div>`)}
+  </div>
+  <div id="w-pbar" class="pbar" hidden><div class="pbar-meta"><span id="w-pbar-lbl"></span><span id="w-pbar-pct"></span></div><div class="pbar-track"><div id="w-pbar-fill" class="pbar-fill"></div></div></div>
+  <pre id="w-log">${esc(S.log)}</pre>`;
+  drawProg(S.progress,'w-pbar');
+  $('lang').value=LANG;
+  document.querySelectorAll('button').forEach(x=>x.disabled=S.busy);return
+ }
+ if(!S.vms.some(v=>v.id===sel))sel=S.vms[0]?.id??null;
+ $('bk').innerHTML=S.backups.length?S.backups.map(b=>`<option>${esc(b)}</option>`).join(''):'<option value="">Yedek yok</option>';
+ const shown=S.vms.filter(v=>v.name.toLowerCase().includes($('q').value.toLowerCase()));
+ $('list').innerHTML=shown.length?shown.map(v=>`<div class="vm ${v.id===sel?'on':''}" data-id="${esc(v.id)}" tabindex="0">${osi(v.id,v.name,v.family,'','<i class="dot '+esc(v.state)+'"></i>')}<div><b>${esc(v.name)}</b><small><span>${ST[v.state]||'Kapalı'}</span><span>${v.cfg.ram_gb} GB${v.arch==='arm64'?' · ARM64':''}</span></small></div></div>`).join(''):`<p class="empty">${S.vms.length?'Eşleşen sistem yok.':'Henüz sistem yok.'}</p>`;
+ document.querySelectorAll('.vm').forEach(d=>{d.onclick=()=>{sel=d.dataset.id;draw()};d.onkeydown=e=>{if(e.key==='Enter')d.click()}});
+ const v=S.vms.find(x=>x.id===sel);
+ if(!v){$('view').innerHTML=`<div class="welcome"><h2>Henüz sistem yok</h2><p>Bir işletim sistemi seçerek ilk sanal makinenizi kurun.</p><button class="primary" onclick="newVM()">${ic('plus')}Yeni sistem</button></div>`;document.querySelectorAll('button').forEach(x=>x.disabled=S.busy);return}
+ const c=v.cfg,b=(a,t,k='',i='')=>`<button class="${k}" onclick="act('${a}')">${i?ic(i):''}${t}</button>`,sb=(a,t,k='',i='')=>`<button class="${k}" onclick="startVM('${a}')">${i?ic(i):''}${t}</button>`;
+ const snaps=v.snapshots.length?v.snapshots.map((n,i)=>`<div class="item"><span>${esc(n)}</span><span class="acts"><button class="ico" title="Geri dön" aria-label="Geri dön" onclick="snap('snap_restore',${i})">${ic('undo')}</button><button class="ico danger" title="Sil" aria-label="Sil" onclick="snap('snap_delete',${i})">${ic('trash')}</button></span></div>`).join(''):'<p class="empty">Henüz anlık görüntü yok.</p>';
+ const files=v.files.map(n=>`<div class="item"><span>${esc(n)}</span><a class="btn ico" title="İndir" aria-label="İndir" href="/download?token=${T}&id=${encodeURIComponent(v.id)}&name=${encodeURIComponent(n)}">${ic('save')}</a></div>`).join('');
+ $('view').innerHTML=`<div class="head">${osi(v.id,v.name,v.family,'lg')}<div><h2>${esc(v.name)}</h2><div class="sub"><span class="badge"><span class="dot ${esc(v.state)}"></span>${ST[v.state]||'Kapalı'}</span><span class="path">${esc(v.path)}</span></div></div></div>
+ <div class="bar">${sb('web','Başlat','primary','play')}${v.family==='ios'?sb('rdp','Safe Mode','','monitor'):sb('rdp','RDP / VNC','','monitor')}${b('stop','Kapat','','stop')}${b('restart','Yeniden başlat','','refresh')}${v.family==='ios'?'':(v.state==='paused'?b('unpause','Devam ettir','','play'):b('pause','Duraklat','','pause'))}<span class="sp"></span>
+ <button class="ghost danger" onclick="ask('Zorla kapatmak veri kaybettirebilir.')&&act('kill')">${ic('power')}Zorla kapat</button></div>
+ <div class="cols">
+ ${panel('Donanım',`<button class="ghost" onclick="settings()">${ic('sliders')}Ayarlar</button>`,`<dl class="kv"><dt>Mimari</dt><dd>${esc(v.arch||'x86_64')}${(v.arch&&S.host?.arch&&v.arch!==S.host.arch)?` <small style="color:#f59e0b">(${t('Çapraz mimari (yavaş TCG modu)')})</small>`:''}</dd><dt>Bellek</dt><dd>${c.ram_gb} GB</dd><dt>İşlemci</dt><dd>${c.cpu_cores} çekirdek</dd><dt>Disk</dt><dd>${v.size} GB kullanılıyor, ${c.disk_gb} GB ayrıldı</dd><dt>QEMU Donanım</dt><dd class="mono">${esc(v.hw_summary||t('Varsayılan'))}</dd><dt>Ağ Erişimi</dt><dd class="mono">${c.lan_access?`${t('Yerel Ağ')}: <code>http://${esc(S.host?.lan_ip||'127.0.0.1')}:${c.web_port}</code>`:t('Yalnızca Localhost (127.0.0.1)')}</dd><dt>Portlar</dt><dd class="ports"><span>Web <code>${c.web_port}</code></span><span>RDP <code>${c.rdp_port}</code></span><span>VNC <code>${c.vnc_port}</code></span></dd><dt>Yönlendirme</dt><dd class="mono">${esc(c.extra_ports||'yok')}</dd><dt>Not</dt><dd>${esc(c.notes||'yok')}</dd></dl>`)}
+ ${panel('Anlık görüntüler',`<button class="ghost" onclick="named('snap_take','Anlık görüntü adı',new Date().toLocaleDateString(LANG))">${ic('camera')}Görüntü al</button>`,snaps)}
+ ${panel('Dosya paylaşımı',`<button class="ghost" onclick="act('open_shared')">${ic('folder')}Klasörü aç</button>`,`${files}<div class="drop">Dosyaları buraya bırakın<br><label class="btn">${ic('up')}Dosya seç<input type="file" multiple onchange="upload(this.files)"></label></div><small class="help">${esc(v.help)}</small>`,'id="drop"')}
+ </div>
+ <div class="tools"><div class="lbl">Araçlar</div><div class="bar"><button onclick="named('clone','Klonun adı',t('Klon'))">${ic('copy')}Klonla</button>${b('backup','Yedek al','','save')}${b('logs','Günlükleri göster','','term')}${b('open_storage','Depolama klasörü','','drive')}${b('update','İmajı güncelle','','refresh')}<button onclick="ask('Kurulum tamamen bittiyse silin.')&&act('cleanup')">${ic('disc')}ISO temizle</button><span class="sp"></span><button class="ghost danger" onclick="ask('Sistem ve anlık görüntüleri silinecek.')&&act('delete')">${ic('trash')}Sistemi sil</button></div></div>`;
+ const d=$('drop');d.ondragover=e=>{e.preventDefault();d.classList.add('over')};d.ondragleave=()=>d.classList.remove('over');d.ondrop=e=>{e.preventDefault();d.classList.remove('over');upload(e.dataTransfer.files)};
+ document.querySelectorAll('button').forEach(x=>x.disabled=S.busy)}
+function snap(a,i){const n=S.vms.find(v=>v.id===sel).snapshots[i];if(ask(`'${n}' ${t('için işlem yapılacak.')}`))act(a,{name:n})}
+async function upload(files){const id=sel;for(const f of files){try{await api(`/upload?id=${encodeURIComponent(id)}&name=${encodeURIComponent(f.name)}`,{method:'POST',body:f})}catch(e){alert(e.message)}}poll()}
+function form(title,fields,save,ok='Kaydet'){const d=$('dlg');d.innerHTML=`<h3>${title}</h3><form method="dialog">${fields}<div class="bar"><button class="ghost" value="no" formnovalidate>Vazgeç</button><button class="primary" value="ok">${ok}</button></div></form>`;
+ trDom(d);d.returnValue='';d.onclose=()=>{if(d.returnValue==='ok')save(Object.fromEntries(new FormData(d.querySelector('form'))))};d.showModal()}
+const inp=(n,t,v='')=>`<label>${t}<input name="${n}" value="${esc(v)}"></label>`,trio=(...a)=>`<div class="trio">${a.join('')}</div>`,duo=(...a)=>`<div class="duo">${a.join('')}</div>`;
+function qemuHwFields(cfg={}){const hw=S.qemu_hw||[];
+ const selH=(k,l,opts)=>`<label>${t(l)}<select name="${k}">${opts.map(o=>`<option value="${esc(o)}" ${(cfg[k]||'')===o?'selected':''}>${o?esc(o):t('Otomatik / Varsayılan')}</option>`).join('')}</select></label>`;
+ const rows=[];for(let i=0;i<hw.length;i+=2){const a=hw[i],b=hw[i+1];rows.push(b?duo(selH(a.key,a.label,a.options),selH(b.key,b.label,b.options)):selH(a.key,a.label,a.options))}
+ return `<details class="hw"><summary>${t('QEMU Donanım Türleri')}</summary>${rows.join('')}${inp('qemu_args',t('Ek QEMU Argümanları'),cfg.qemu_args||'')}</details>`;
+}
+function appSettings(){const st=S.app_settings||{};
+ form('Genel Ayarlar',
+  `<label>Dil / Language<select name="lang"><option value="tr" ${LANG==='tr'?'selected':''}>Türkçe</option><option value="en" ${LANG==='en'?'selected':''}>English</option></select></label>`+
+  `<label>ZeroVM Klasörü<div style="display:flex;gap:8px;margin-top:4px"><input id="app-home" name="home_dir" value="${esc(st.home_dir||'')}" style="flex:1;margin:0"><button type="button" onclick="pickHome('app-home')">${ic('folder')}Klasör Seç...</button></div></label>`+
+  trio(inp('default_ram','Varsayılan RAM (GB)',st.default_ram||''),inp('default_cpu','Varsayılan CPU',st.default_cpu||''),inp('default_port','Başlangıç Web Portu',st.default_port||8006))+
+  `<div class="bar" style="margin:12px 0 0"><button type="button" class="ghost" onclick="$('dlg').close();act('setup')">${ic('box')}Bağımlılıkları Kontrol Et / Kur</button></div>`,
+  async x=>{const prev=LANG;if(await act('save_app_settings',x)&&x.lang!==prev)location.reload()});
+}
+function settings(){const v=S.vms.find(x=>x.id===sel),c=v.cfg;form('Ayarlar',inp('label','Ad',v.name)+inp('notes','Not',c.notes||'')+trio(inp('ram_gb','RAM (GB)',c.ram_gb),inp('cpu_cores','CPU',c.cpu_cores),inp('disk_gb','Disk (GB)',c.disk_gb))+trio(inp('web_port','Web portu',c.web_port),inp('rdp_port','RDP portu',c.rdp_port),inp('vnc_port','VNC portu',c.vnc_port))+inp('extra_ports','Yönlendirme (2222:22)',c.extra_ports||'')+`<label>Paylaşım<select name="shared"><option value="1">Açık</option><option value="" ${c.shared===false?'selected':''}>Kapalı</option></select></label>`+qemuHwFields(c),x=>act('settings',{...x,shared:!!x.shared}))}
+function startVM(action){const v=S.vms.find(x=>x.id===sel);if(!v||v.family==='ios'||v.state==='running'){act(action);return}
+ form('Ağ Erişimi',`<label>Ağ Erişimi<select name="net_mode"><option value="localhost" ${!v.cfg?.lan_access?'selected':''}>${t('Yalnızca Localhost (127.0.0.1)')}</option><option value="lan" ${v.cfg?.lan_access?'selected':''}>${t('Yerel Ağda Aç (LAN - Aynı modeme bağlı herkes erişebilir)')}</option></select></label>`,
+ x=>act(action,{lan_access:x.net_mode==='lan'}),'Başlat')}
+function newVM(){const F={macos:'macOS',windows:'Windows',linux:'Linux',bsd:'BSD',android:'Android',ios:'iOS'};
+ const st=S.app_settings||{};
+ const fams=Object.entries(F).filter(([k])=>S.catalog.some(i=>i.family===k));
+ const opts=(k,a)=>S.catalog.filter(i=>i.family===k&&(i.arch||'x86_64')===a).map(i=>`<option value="${i.key}">${esc(i.name)}</option>`).join('');
+ form('Yeni sistem',duo(`<label>Platform<select name="family">${fams.map(([k,t])=>`<option value="${k}">${t}</option>`).join('')}<option value="custom">Özel ISO</option></select></label>`,`<label>Mimari<select name="arch"><option value="x86_64" ${(S.host?.arch||'x86_64')==='x86_64'?'selected':''}>x86_64</option><option value="arm64" ${S.host?.arch==='arm64'?'selected':''}>ARM64 (aarch64)</option></select></label>`)+`
+ <div id="nv-arch-warn" hidden style="margin:6px 0 8px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.4);color:#f59e0b;font-size:12px"></div>
+ <div id="nv-std"><label>Sürüm<div class="pick"><span id="nv-ic"></span><select name="os"></select></div></label></div>
+ <div id="nv-custom" hidden>${inp('name','Sistem adı')+inp('url','ISO bağlantısı (URL)')}</div>`+
+ `<label>Kurulum Dizini (isteğe bağlı)<div style="display:flex;gap:8px;margin-top:4px"><input id="nv-dir" name="storage_dir" placeholder="Varsayılan" style="flex:1;margin:0"><button type="button" onclick="pickHome('nv-dir',false)">${ic('folder')}Klasör Seç...</button></div></label>`+
+ trio(inp('ram_gb','RAM (GB)',st.default_ram||Math.max(2,Math.min(8,S.host.ram>>1))),inp('cpu_cores','CPU',st.default_cpu||Math.max(1,Math.min(4,S.host.cpu>>1))),inp('disk_gb','Disk (GB)',64))+qemuHwFields({}),
+ x=>act('create',{...x,os:x.family==='custom'?'custom':x.os}),'Oluştur');
+ const d=$('dlg'),fam=d.querySelector('[name=family]'),arch=d.querySelector('[name=arch]'),os=d.querySelector('[name=os]'),disk=d.querySelector('[name=disk_gb]');
+ const sync=()=>{const i=S.catalog.find(c=>c.key===os.value);if(i){disk.value=i.disk;$('nv-ic').innerHTML=osi(i.id,i.name,i.family);for(const k of ['disk_type','vga','boot_mode']){const el=d.querySelector(`[name=${k}]`);if(el)el.value=i[k]||''}}};
+ const refreshList=()=>{const c=fam.value==='custom';$('nv-std').hidden=c;$('nv-custom').hidden=!c;const aw=$('nv-arch-warn'),ha=S.host?.arch||'x86_64';const cross=arch.value!==ha;aw.hidden=!cross;if(cross)aw.textContent='⚠️ '+t('Çapraz mimari emülasyonu: Seçilen mimari ana sistemden farklı olduğu için KVM olmadan (TCG) YAVAŞ çalışacaktır.');const aOpts=[...arch.options];if(c){aOpts.forEach(o=>o.disabled=false);for(const k of ['disk_type','vga','boot_mode']){const el=d.querySelector(`[name=${k}]`);if(el)el.value=''}return}aOpts.forEach(o=>{o.disabled=!S.catalog.some(i=>i.family===fam.value&&(i.arch||'x86_64')===o.value)});if(arch.selectedOptions[0]?.disabled){const ok=aOpts.find(o=>!o.disabled);if(ok)arch.value=ok.value}os.innerHTML=opts(fam.value,arch.value);sync()};
+ fam.onchange=refreshList;arch.onchange=refreshList;os.onchange=sync;refreshList()}
+let _pt=null;async function poll(){try{S=await api('/api/state');draw()}catch(e){}clearTimeout(_pt);_pt=setTimeout(poll,S.busy?700:3000)}poll();
+</script></html>"""
+
+
+TOKEN = secrets.token_urlsafe(24)
+
+
+LOCK = threading.Lock()
+
+
+JOB = {"busy": False}
+
+
+LOG = []
+
+
+class LogWriter:
+    def write(self, text):
+        LOG.append(text)
+        del LOG[:-600]
+
+    def flush(self):
+        pass
+
+
+def docker_cmd():
+    cmd = get_docker_cmd()
+    return ["sudo", "-n", "docker"] if cmd[0] == "sudo" else cmd
+
+
+def has_kvm():
+    if os.name == "nt":
+        return check_windows_kvm()
+    if sys.platform == "darwin":
+        return check_docker_kvm()
+    return os.path.exists("/dev/kvm")
+
+
+def run_job(func):
+    """Aynı anda tek uzun işlem çalışır."""
+    with LOCK:
+        if JOB["busy"]:
+            raise ValueError(tr('Başka bir işlem sürüyor.'))
+        JOB["busy"] = True
+
+    def work():
+        try:
+            func()
+        except Exception as e:
+            print(f"\n[!] Hata: {e}")
+        finally:
+            JOB["busy"] = False
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def find_vm(vm_id):
+    for vm in get_installed_vms(*get_host_specs()):
+        if get_vm_id(vm) == vm_id:
+            return vm
+    raise ValueError(tr('Sistem bulunamadı.'))
+
+
+def list_icons():
+    """{anahtar: değişiklik zamanı} ; dosya adı (uzantısız) anahtardır: windows, macos, ubuntu, debian..."""
+    found = {}
+    try:
+        for n in os.listdir(core.ICON_ROOT):
+            stem, ext = os.path.splitext(n)
+            path = os.path.join(core.ICON_ROOT, n)
+            if ext.lower() in ICON_EXTS and re.fullmatch(r"[a-z0-9_-]+", stem.lower()) \
+                    and os.path.isfile(path) and not os.path.islink(path):
+                found.setdefault(stem.lower(), int(os.path.getmtime(path)))
+    except OSError:
+        pass
+    return found
+
+
+def find_icon(key):
+    if not re.fullmatch(r"[a-z0-9_-]+", key or ""):
+        return None
+    for n in os.listdir(core.ICON_ROOT) if os.path.isdir(core.ICON_ROOT) else []:
+        stem, ext = os.path.splitext(n)
+        path = os.path.join(core.ICON_ROOT, n)
+        if stem.lower() == key and ext.lower() in ICON_EXTS and os.path.isfile(path) and not os.path.islink(path):
+            return path
+    return None
+
+
+_SI = "https://cdn.simpleicons.org/"
+
+
+_FA = "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free/svgs/brands/"
+
+
+_DEV = "https://cdn.jsdelivr.net/gh/devicons/devicon/icons/"
+
+
+ICON_SOURCES = {
+    "macos": [_SI + "apple", _FA + "apple.svg"],
+    "ios": [_SI + "ios", _SI + "apple", _FA + "apple.svg"],
+    "android": [_SI + "android", _FA + "android.svg"],
+    "windows": [_DEV + "windows11/windows11-original.svg", _DEV + "windows8/windows8-original.svg",
+                _FA + "windows.svg", _SI + "windows11", _SI + "windows"],
+    "ubuntu": [_SI + "ubuntu"], "ubuntus": [_SI + "ubuntu"], "kubuntu": [_SI + "kubuntu"], "xubuntu": [_SI + "xubuntu"],
+    "mint": [_SI + "linuxmint"], "zorin": [_SI + "zorin", _SI + "zorinos"], "debian": [_SI + "debian"],
+    "fedora": [_SI + "fedora"], "arch": [_SI + "archlinux"], "cachy": [_SI + "cachyos"], "manjaro": [_SI + "manjaro"],
+    "gentoo": [_SI + "gentoo"], "nixos": [_SI + "nixos"], "kali": [_SI + "kalilinux"], "tails": [_SI + "tails"],
+    "suse": [_SI + "opensuse"], "mx": [_SI + "mxlinux"], "alma": [_SI + "almalinux"], "rocky": [_SI + "rockylinux"],
+    "centos": [_SI + "centos"], "slack": [_SI + "slackware"], "alpine": [_SI + "alpinelinux"],
+    "zima": [_SI + "zimaos", _SI + "casaos"], "freebsd": [_SI + "freebsd"], "openbsd": [_SI + "openbsd"],
+    "netbsd": [_SI + "netbsd"],
+}
+
+
+ICON_FILL = {"windows": "0078d4"}   # rengi olmayan (tek renkli) logolara verilir
+
+
+ICON_NEUTRAL = "9aa3b0"             # koyu renkler koyu temada görünmez; bunun yerine açık gri
+
+
+def _prepare_svg(data, key):
+    if b"<svg" not in data[:2000]:
+        raise ValueError("SVG değil")
+    if b"fill=" not in data:  # renksiz logo: siyah çizilirdi
+        fill = ICON_FILL.get(key, ICON_NEUTRAL).encode()
+        data = data.replace(b"<svg", b'<svg fill="#' + fill + b'"', 1)
+
+    def lighten(m):
+        r, g, b = (int(m[1][i:i + 2], 16) for i in (0, 2, 4))
+        return b'fill="#' + ICON_NEUTRAL.encode() + b'"' if 0.299 * r + 0.587 * g + 0.114 * b < 70 else m[0]
+    return re.sub(rb'fill="#([0-9a-fA-F]{6})"', lighten, data)
+
+
+def fetch_icons():
+    """Eksik logoları indirir; var olanlara dokunmaz."""
+    os.makedirs(core.ICON_ROOT, exist_ok=True)
+    have, ok, missing = list_icons(), 0, []
+    print("[*] Logolar indiriliyor...")
+    for key, urls in ICON_SOURCES.items():
+        if key in have:
+            continue
+        for url in urls:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "ZeroVM"})
+                with _urlopen(req, timeout=15) as r:
+                    data = _prepare_svg(r.read(300_000), key)
+                with open(os.path.join(core.ICON_ROOT, key + ".svg"), "wb") as f:
+                    f.write(data)
+                ok += 1
+                break
+            except (OSError, ValueError, http.client.HTTPException):
+                continue
+        else:
+            missing.append(key)
+    print(f"[+] {ok} logo indirildi." + (tr(' Bulunamayanlar (harf rozeti kalır): {}').format(', '.join(missing)) if missing else ""))
+    if missing and ok == 0:
+        print(tr('[i] Hiç logo inmediyse internet bağlantısını kontrol edin.'))
+
+
+def delete_icons():
+    count = len(list_icons())
+    remove_tree(core.ICON_ROOT)
+    print(f"[+] {count} logo silindi." if not os.path.lexists(core.ICON_ROOT) else tr('[!] Logo klasörü silinemedi.'))
+
+
+_WELCOME_CACHE = {}
+
+
+def get_state():
+    cpu, ram = get_host_specs()
+    docker, vms = docker_cmd(), []
+    with LOCK:
+        for vm in get_installed_vms(cpu, ram):
+            shared = get_shared_dir(vm)
+            vms.append({
+                "id": get_vm_id(vm), "name": vm["name"], "family": vm["family"], "arch": get_vm_arch(vm, vm["config"]), "size": vm["size_gb"],
+                "path": vm["path"], "cfg": vm["config"], "hw_summary": format_qemu_hw_summary(vm["config"], vm),
+                "snapshots": list_snapshots(vm), "help": shared_help(vm),
+                "files": sorted(n for n in os.listdir(shared) if os.path.isfile(os.path.join(shared, n))),
+                "state": vm_state(docker, vm) if (is_ios_vm(vm) or is_wsl_qemu_vm(vm)) else (container_state(docker, get_container_name(vm)) if shutil.which("docker") else "")})
+        catalog = [{"key": k, "id": get_vm_id(i), "name": i["name"], "family": i["family"], "arch": get_vm_arch(i), "disk": i["default_disk"],
+                    "disk_type": i.get("disk_type", ""), "vga": i.get("vga", ""), "boot_mode": i.get("boot_mode", "")}
+                   for k, i in OS_CATALOG.items() if not is_vm_installed(i)]
+    backups = sorted(f for f in os.listdir(core.BACKUP_ROOT) if f.endswith(".tar")) if os.path.isdir(core.BACKUP_ROOT) else []
+    icons = list_icons()
+    first_run = not os.path.exists(core.ENV_READY_FLAG)
+    if not _WELCOME_CACHE:
+        sp = get_detailed_specs()
+        deps = get_dependency_status()
+        if os.name == "nt" and any(d["id"] == "wsl_ubuntu" and d["ok"] for d in deps):
+            sp["kvm"] = True
+        _WELCOME_CACHE["data"] = {
+            "specs": sp, "deps": deps, "recs": get_vm_recommendations(sp), "need_reboot": _NEED_REBOOT
+        }
+    else:
+        _WELCOME_CACHE["data"]["need_reboot"] = _NEED_REBOOT
+    welcome = _WELCOME_CACHE["data"]
+    app_settings = {"home_dir": core.HOME_DIR, "default_ram": max(2, min(8, ram // 2)),
+                    "default_cpu": max(1, min(4, cpu // 2)), "default_port": DEFAULT_PORT}
+    try:
+        with open(core.SETTINGS_FILE, "r", encoding="utf-8") as f:
+            saved_s = json.load(f)
+        for k in ("default_ram", "default_cpu", "default_port"):
+            if isinstance(saved_s.get(k), int) and saved_s[k] > 0:
+                app_settings[k] = saved_s[k]
+    except (OSError, ValueError, AttributeError):
+        pass
+    qemu_hw = [{"key": k, "label": tr(lbl), "options": list(opts)} for k, lbl, opts in QEMU_HW_FIELDS]
+    return {"vms": vms, "catalog": catalog, "qemu_hw": qemu_hw, "backups": backups, "busy": JOB["busy"],
+            "first_run": first_run, "welcome": welcome, "app_settings": app_settings,
+            "progress": dict(core.PROGRESS),
+            "icons": sorted(icons), "iconv": max(icons.values(), default=0),
+            "host": {"cpu": cpu, "ram": ram, "arch": get_host_arch(), "lan_ip": get_lan_ip()}, "log": "".join(LOG)[-8000:]}
+
+
+def create_vm(docker, data):
+    cpu, ram = get_host_specs()
+    if data["os"] == "custom":
+        url = data.get("url", "").strip()
+        arch = "arm64" if data.get("arch") == "arm64" else "x86_64"
+        item = {"family": "custom", "arch": arch, "name": data.get("name", "").strip(), "version": url,
+                "image": "qemux/qemu-arm:latest" if arch == "arm64" else "qemux/qemu:latest", "default_disk": 32}
+        if not item["name"] or not url.startswith(("http://", "https://")):
+            raise ValueError(tr('Özel kurulum için ad ve HTTP(S) bağlantısı gerekli.'))
+    else:
+        item = OS_CATALOG[data["os"]]
+    if is_name_taken(item):
+        raise ValueError(tr('Bu sistem veya ad zaten kurulu.'))
+    custom_dir = (data.get("storage_dir") or "").strip()
+    custom_dir = os.path.abspath(os.path.expanduser(custom_dir)) if custom_dir else None
+    cfg = assign_free_ports(load_vm_config(item, cpu, ram, custom_dir=custom_dir), get_installed_vms(cpu, ram))
+    for key, low, high in (("ram_gb", 1, ram), ("cpu_cores", 1, cpu), ("disk_gb", 8, 2048)):
+        cfg[key] = int(data[key])
+        if not low <= cfg[key] <= high:
+            raise ValueError(tr('{}: {} ile {} arasında olmalı.').format(key, low, high))
+    for key, _, _ in QEMU_HW_FIELDS:
+        if key in data:
+            cfg[key] = normalize_qemu_hw_value(key, data[key])
+    if "qemu_args" in data:
+        cfg["qemu_args"] = str(data.get("qemu_args") or "").strip()
+    cfg["lan_access"] = bool(data.get("lan_access"))
+    run_job(lambda: start_vm(docker, item, cfg, "1"))
+
+
+def start_vm(docker, item, cfg, choice):
+    if is_ios_vm(item) or is_wsl_qemu_vm(item):
+        launch_container(False, item, cfg, conn_choice=choice, capture_errors=True)
+        return
+    if not ensure_docker(docker):
+        return
+    if subprocess.run(docker + ["image", "inspect", item["image"]], capture_output=True).returncode != 0:
+        update_image(docker, item["image"])
+    launch_container(has_kvm(), item, cfg, conn_choice=choice, capture_errors=True)
+
+
+def pick_folder_dialog(initial_dir=""):
+    initial = initial_dir or core.HOME_DIR
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        chosen = filedialog.askdirectory(initialdir=initial if os.path.isdir(initial) else os.path.expanduser("~"))
+        root.destroy()
+        if chosen:
+            return os.path.abspath(chosen)
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            ps = ("Add-Type -AssemblyName System.Windows.Forms; "
+                  "$f = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                  f"$f.SelectedPath = '{initial.replace(chr(39), chr(39)*2)}'; "
+                  "if ($f.ShowDialog() -eq 'OK') { $f.SelectedPath }")
+            res = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
+                                 capture_output=True, text=True, timeout=120)
+            if res.returncode == 0 and res.stdout.strip():
+                return os.path.abspath(res.stdout.strip())
+        except Exception:
+            pass
+    elif sys.platform == "darwin":
+        try:
+            res = subprocess.run(["osascript", "-e", "POSIX path of (choose folder)"],
+                                 capture_output=True, text=True, timeout=120)
+            if res.returncode == 0 and res.stdout.strip():
+                return os.path.abspath(res.stdout.strip())
+        except Exception:
+            pass
+    else:
+        for cmd in (["zenity", "--file-selection", "--directory"], ["kdialog", "--getexistingdirectory", initial]):
+            if shutil.which(cmd[0]):
+                try:
+                    res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+                    if res.returncode == 0 and res.stdout.strip():
+                        return os.path.abspath(res.stdout.strip())
+                except Exception:
+                    pass
+    return ""
+
+
+def do_action(action, vm_id, data):
+    docker = docker_cmd()
+    vm = find_vm(vm_id) if vm_id else None
+
+    def with_docker(func):
+        if vm and (is_ios_vm(vm) or is_wsl_qemu_vm(vm)):
+            run_job(func)
+        else:
+            run_job(lambda: ensure_docker(docker) and func())
+
+    if action == "create":
+        create_vm(docker, data)
+    elif action in ("web", "rdp"):
+        if isinstance(data, dict) and "lan_access" in data:
+            vm["config"]["lan_access"] = bool(data["lan_access"])
+        run_job(lambda: start_vm(docker, vm, vm["config"], "1" if action == "web" else "2"))
+    elif action in ("stop", "kill", "pause", "unpause"):
+        with_docker(lambda: power_action(docker, vm, action))
+    elif action == "restart":
+        with_docker(lambda: restart_vm(docker, has_kvm(), vm))
+    elif action == "delete":
+        with_docker(lambda: is_off(docker, vm) and remove_vm(docker, vm))
+    elif action == "clone":
+        with_docker(lambda: clone_vm(docker, vm, data["name"]))
+    elif action == "snap_take":
+        with_docker(lambda: take_snapshot(docker, vm, data["name"]))
+    elif action == "snap_restore":
+        with_docker(lambda: restore_snapshot(docker, vm, data["name"]))
+    elif action == "snap_delete":
+        run_job(lambda: delete_snapshot(vm, data["name"]))
+    elif action == "settings":
+        update_settings(vm, data)
+    elif action == "backup":
+        os.makedirs(core.BACKUP_ROOT, exist_ok=True)
+        dest = unique_path(core.BACKUP_ROOT, f"{vm_id}-yedek.tar")
+        with_docker(lambda: backup_vm(docker, vm, dest))
+    elif action == "restore":
+        run_job(lambda: restore_vm(os.path.join(core.BACKUP_ROOT, os.path.basename(data["name"]))))
+    elif action == "logs":
+        run_job(lambda: show_logs(docker, vm))
+    elif action == "stats":
+        run_job(lambda: show_stats(docker))
+    elif action == "update":
+        with_docker(lambda: update_image(docker, vm["config"].get("image") or vm["image"]))
+    elif action == "cleanup":
+        if not is_off(docker, vm):
+            raise ValueError(tr('Önce sistemi kapatın.'))
+        for path in find_install_media(vm["path"]):
+            os.remove(path)
+            print(f"[+] Silindi: {path}")
+    elif action == "open_shared":
+        open_folder(get_shared_dir(vm))
+    elif action == "open_storage":
+        open_folder(vm["path"])
+    elif action == "open_backups":
+        os.makedirs(core.BACKUP_ROOT, exist_ok=True)
+        open_folder(core.BACKUP_ROOT)
+    elif action == "delete_icons":
+        run_job(delete_icons)
+    elif action == "fetch_icons":
+        run_job(fetch_icons)
+    elif action == "set_lang":
+        set_lang(data.get("lang"))
+        _WELCOME_CACHE.clear()
+        LOG.clear()
+        if not os.path.exists(core.ENV_READY_FLAG):
+            LOG.append(tr('[*] İlk kurulum: gerekli program ve bağımlılıklar kontrol ediliyor...') + "\n")
+    elif action == "open_icons":
+        os.makedirs(core.ICON_ROOT, exist_ok=True)
+        open_folder(core.ICON_ROOT)
+    elif action == "open_home":
+        os.makedirs(core.HOME_DIR, exist_ok=True)
+        open_folder(core.HOME_DIR)
+    elif action == "setup":
+        _WELCOME_CACHE.clear()
+        cpu, ram = get_host_specs()
+        if os.name == "nt":
+            run_job(lambda: setup_windows(max(4, ram // 2), max(2, cpu // 2)))
+        elif sys.platform == "darwin":
+            run_job(setup_macos)
+        else:
+            run_job(setup_linux)
+    elif action == "save_app_settings":
+        global DEFAULT_PORT
+        if data.get("lang") in LANGS:
+            set_lang(data["lang"])
+        home_dir = (data.get("home_dir") or "").strip()
+        if home_dir and os.path.abspath(os.path.expanduser(home_dir)) != core.HOME_DIR:
+            set_home_dir(home_dir)
+            os.makedirs(core.HOME_DIR, exist_ok=True)
+            with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
+                f.write("ok")
+        saved = {}
+        try:
+            with open(core.SETTINGS_FILE, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            pass
+        cpu, ram = get_host_specs()
+        for key, lo, hi in (("default_ram", 1, ram), ("default_cpu", 1, cpu), ("default_port", 1024, 65535)):
+            val = str(data.get(key, "")).strip()
+            if val:
+                n = int(val)
+                if not lo <= n <= hi:
+                    raise ValueError(tr('{}: {} ile {} arasında olmalı.').format(key, lo, hi))
+                saved[key] = n
+        if "default_port" in saved:
+            DEFAULT_PORT = saved["default_port"]
+        os.makedirs(core.HOME_DIR, exist_ok=True)
+        with open(core.SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(saved, f, indent=4)
+        _WELCOME_CACHE.clear()
+    elif action == "clear_log":
+        LOG.clear()
+    elif action == "reboot_pc":
+        if os.name == "nt":
+            subprocess.Popen(["shutdown", "/r", "/t", "3"])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["osascript", "-e", 'tell application "System Events" to restart'])
+        elif shutil.which("systemctl"):
+            subprocess.Popen(["pkexec", "systemctl", "reboot"])
+    elif action == "refresh_welcome":
+        _WELCOME_CACHE.clear()
+    elif action == "pick_home":
+        chosen = pick_folder_dialog((data.get("current") or "").strip())
+        if chosen and data.get("apply", True):
+            set_home_dir(chosen)
+            if _WELCOME_CACHE.get("data"):
+                _WELCOME_CACHE["data"]["specs"]["home_dir"] = chosen
+        return {"ok": True, "path": chosen}
+    elif action == "welcome_install":
+        home_dir = (data.get("home_dir") or "").strip()
+        if home_dir:
+            set_home_dir(home_dir)
+        _WELCOME_CACHE.clear()
+        run_job(first_run_setup)
+    elif action == "uninstall":
+        _WELCOME_CACHE.clear()
+        installed = get_installed_vms(*get_host_specs())
+        run_job(lambda: uninstall_all(docker, installed))  # Docker kapalı olsa da dosyalar silinir
+    else:
+        raise ValueError(tr('Bilinmeyen işlem.'))
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, body, kind="application/json", extra=()):
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        self.send_response(code)
+        for key, value in (("Content-Type", kind), ("Content-Length", str(len(body))), *extra):
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def allowed(self, query):
+        # Yalnızca yerel adres + gizli anahtar: başka web siteleri komut gönderemesin.
+        host = (self.headers.get("Host") or "").split(":")[0]
+        token = self.headers.get("X-Token") or query.get("token", "")
+        return host == "127.0.0.1" and secrets.compare_digest(token.encode(), TOKEN.encode())
+
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        query = dict(urllib.parse.parse_qsl(url.query))
+        try:
+            if not self.allowed(query):
+                return self.reply(403, {"error": tr('Yetkisiz. Programın açtığı adresi kullanın.')})
+            if url.path == "/":
+                html = PAGE.replace("__LANG__", get_lang()).replace("__ONBOARD__", "onboard" if not os.path.exists(core.ENV_READY_FLAG) else "")
+                return self.reply(200, html.encode(), "text/html; charset=utf-8")
+            if url.path == "/api/state":
+                return self.reply(200, get_state())
+            if url.path == "/icon":
+                path = find_icon(query.get("key", ""))
+                if not path:
+                    return self.reply(404, {"error": tr('Logo yok.')})
+                kinds = {".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp",
+                         ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+                with open(path, "rb") as f:
+                    return self.reply(200, f.read(), kinds[os.path.splitext(path)[1].lower()],
+                                      (("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+                                       ("Cache-Control", "no-cache")))
+            if url.path == "/download":
+                path = os.path.join(get_shared_dir(find_vm(query["id"])), os.path.basename(query["name"]))
+                if os.path.islink(path) or not os.path.isfile(path):
+                    return self.reply(404, {"error": tr('Dosya yok.')})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(os.path.getsize(path)))
+                self.send_header("Content-Disposition",
+                                 "attachment; filename*=UTF-8''" + urllib.parse.quote(os.path.basename(path)))
+                self.end_headers()
+                with open(path, "rb") as f:
+                    return shutil.copyfileobj(f, self.wfile)
+            self.reply(404, {"error": "Yok."})
+        except Exception as e:
+            self.reply(400, {"error": str(e)})
+
+    def do_POST(self):
+        url = urllib.parse.urlsplit(self.path)
+        query = dict(urllib.parse.parse_qsl(url.query))
+        try:
+            if not self.headers.get("X-Token") or not self.allowed(query):
+                return self.reply(403, {"error": "Yetkisiz."})
+            left = int(self.headers.get("Content-Length", 0))
+            if url.path == "/upload":
+                folder = get_shared_dir(find_vm(query["id"]))
+                path = unique_path(folder, os.path.basename(query["name"]))
+                with open(path, "wb") as f:
+                    while left:
+                        chunk = self.rfile.read(min(left, 1 << 20))
+                        if not chunk:
+                            raise ValueError(tr('Yükleme yarım kaldı.'))
+                        f.write(chunk)
+                        left -= len(chunk)
+                print(tr('[+] Gönderildi: {}').format(path))
+            else:
+                req = json.loads(self.rfile.read(left))
+                if req["action"] == "quit":
+                    threading.Thread(target=self.server.shutdown, daemon=True).start()
+                    res = None
+                else:
+                    res = do_action(req["action"], req.get("id"), req.get("data") or {})
+            self.reply(200, res if isinstance(res, dict) else {"ok": True})
+        except Exception as e:
+            self.reply(400, {"error": str(e)})
+
+
+def main():
+    migrate_old_layout()
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    url = f"http://127.0.0.1:{server.server_port}/?token={TOKEN}"
+    print(tr("ZeroVM arayüzü: {}\nVeri klasörü: {}\nKapatmak için Ctrl+C veya arayüzdeki 'Çıkış' düğmesi.").format(url, core.HOME_DIR))
+    _ensure_docker_in_path()
+    with contextlib.redirect_stdout(LogWriter()):
+        if not os.path.exists(core.ENV_READY_FLAG):
+            resume_after_reboot = False
+            if os.path.isfile(core.WELCOME_DONE_FLAG):
+                try:
+                    with open(core.WELCOME_DONE_FLAG, "r", encoding="utf-8") as f:
+                        resume_after_reboot = (f.read().strip() == "reboot")
+                    if not resume_after_reboot:
+                        os.remove(core.WELCOME_DONE_FLAG)
+                except OSError:
+                    pass
+            if resume_after_reboot:
+                print(tr('[*] Önceki kurulum devam ettiriliyor...'))
+                run_job(first_run_setup)
+            else:
+                print(tr('[*] İlk kurulum: gerekli program ve bağımlılıklar kontrol ediliyor...'))
+            def _warm():
+                sp = get_detailed_specs()
+                deps = get_dependency_status()
+                if os.name == "nt" and any(d["id"] == "wsl_ubuntu" and d["ok"] for d in deps):
+                    sp["kvm"] = True
+                _WELCOME_CACHE["data"] = {
+                    "specs": sp, "deps": deps, "recs": get_vm_recommendations(sp), "need_reboot": _NEED_REBOOT
+                }
+            threading.Thread(target=_warm, daemon=True).start()
+        elif shutil.which("docker"):
+            run_job(lambda: ensure_docker(docker_cmd()))
+        else:
+            print(tr("[!] Docker bulunamadı. 'Ortamı Kur' düğmesine basın."))
+        webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

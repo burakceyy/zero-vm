@@ -1,0 +1,934 @@
+"""ZeroVM komut satırı arayüzü (zerovm_core modülüne bağımlıdır)."""
+import ctypes
+import getpass
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+
+import zerovm_core as core
+from zerovm_core import *
+
+
+def pause_and_exit(code=0):
+    if platform.system().lower() == "windows":
+        os.system("pause")
+    sys.exit(code)
+
+
+def elevate_windows():
+    if not is_admin():
+        print(tr('[*] ZeroVM kurulum ve yönetim işlemleri için Yönetici izni isteniyor...'))
+        script_path = os.path.abspath(sys.argv[0])
+        res = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", sys.executable, f'"{script_path}"', None, 1
+        )
+        if res <= 32:
+            print(tr("[!] Yönetici izni reddedildi. Lütfen sağ tıklayıp 'Yönetici olarak çalıştır' deyin."))
+            pause_and_exit(1)
+        sys.exit(0)
+
+
+def cleanup_media_menu(total_cpu, total_ram):
+    docker = get_docker_cmd()
+    candidates = [(vm, find_install_media(vm["path"])) for vm in get_installed_vms(total_cpu, total_ram)]
+    candidates = [(vm, media) for vm, media in candidates if media]
+    if not candidates:
+        print(tr('\n[i] Temizlenecek kurulum dosyası bulunamadı.'))
+        return
+    print(tr('\n--- Kurulum Dosyalarını Temizle ---'))
+    for idx, (vm, media) in enumerate(candidates, 1):
+        size = sum(os.path.getsize(p) for p in media) / (1024 ** 3)
+        print(f"  [{idx}] {vm['name']} ({size:.2f} GB: {', '.join(os.path.basename(p) for p in media)})")
+    print(tr('  [0] Geri Dön'))
+    choice = input(tr('\nSeçiminiz: ')).strip()
+    if not choice.isdigit() or not 1 <= int(choice) <= len(candidates):
+        return
+    vm, media = candidates[int(choice) - 1]
+    if is_container_running(docker, get_container_name(vm)):
+        print(tr('[!] Bu sistem çalışıyor. Önce durdurun.'))
+        return
+    print(tr('[!] Yalnızca kurulum TAMAMEN bittiyse silin. Canlı (live) sistemler bu dosyalar olmadan açılmaz.'))
+    if input("Silinsin mi? (e/h): ").strip().lower() not in ("e", "y"):
+        return
+    for path in media:
+        try:
+            os.remove(path)
+            print(f"[+] Silindi: {path}")
+        except OSError as e:
+            print(f"[!] Silinemedi: {path} ({e})")
+
+
+def install_linux_rdp_client(distro, sudo):
+    if find_rdp_bin():
+        return True
+    print(tr("\n[*] Sesli Tam Ekran RDP için 'freerdp' istemcisi eksik. Kuruluyor..."))
+    if distro in ["ubuntu", "debian"]:
+        os.system(f"{sudo}apt-get update && ({sudo}apt-get install -y freerdp3-x11 || {sudo}apt-get install -y freerdp2-x11 || true)")
+    elif distro == "arch":
+        os.system(f"{sudo}pacman -Sy --noconfirm freerdp")
+    elif distro == "fedora":
+        os.system(f"{sudo}dnf install -y freerdp")
+    elif distro == "opensuse":
+        os.system(f"{sudo}zypper install -y freerdp")
+    elif distro == "alpine":
+        os.system(f"{sudo}apk add --no-cache freerdp")
+    elif distro == "gentoo":
+        res = os.system(f"{sudo}emerge --noreplace net-misc/freerdp")
+        if res != 0 or not find_rdp_bin():
+            print(tr("[!] Gentoo'da 'net-misc/freerdp' USE flag onayı gerektiriyor olabilir."))
+            return False
+    elif distro == "nixos":
+        print(tr('[i] NixOS için: environment.systemPackages = [ pkgs.freerdp ];'))
+        return False
+    return find_rdp_bin() is not None
+
+
+def setup_windows_environment(rec_ram, rec_cpu):
+    _ensure_docker_in_path()
+    first_run = not os.path.exists(core.ENV_READY_FLAG)
+    need_reboot = False
+    wsl_ok = False
+    config_changed = _ensure_wsl_nested_virtualization(rec_ram, rec_cpu)
+    if config_changed:
+        print(tr('[*] .wslconfig içine nestedVirtualization=true eklendi; WSL yeniden başlatılıyor...'))
+    if first_run:
+        print(tr('[*] İlk kurulum: gerekli program ve bağımlılıklar kontrol ediliyor...'))
+
+        need_wsl = not _wsl_ready()
+        need_docker = not shutil.which("docker")
+        docker_inst = _prepare_docker_installer() if need_docker else ""
+
+        ps_lines = []
+        if need_wsl:
+            ps_lines += [
+                "dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart | Out-Null",
+                "if ($LASTEXITCODE -eq 3010) { $needReboot = $true }",
+                "dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart | Out-Null",
+                "if ($LASTEXITCODE -eq 3010) { $needReboot = $true }",
+                "wsl.exe --install --no-distribution",
+                "if ($LASTEXITCODE -eq 3010) { $needReboot = $true }",
+            ]
+        if need_docker and docker_inst:
+            esc_inst = docker_inst.replace("'", "''")
+            ps_lines += [
+                f"$dp = Start-Process '{esc_inst}' -ArgumentList 'install','--quiet','--accept-license' -Wait -PassThru",
+                "if ($dp.ExitCode -eq 3010) { $needReboot = $true } elseif ($dp.ExitCode -ne 0) { $exitCode = $dp.ExitCode }",
+            ]
+        if ps_lines:
+            print(tr('[*] Tek yönetici onayı ile WSL2 / Docker kurulumu yapılıyor...'))
+            ok, reboot_flag = _run_elevated_ps(ps_lines)
+            if reboot_flag:
+                need_reboot = True
+            _ensure_docker_in_path()
+            if need_docker and not shutil.which("docker") and shutil.which("winget"):
+                subprocess.run(["winget", "install", "-e", "--id", "Docker.DockerDesktop",
+                                "--accept-package-agreements", "--accept-source-agreements"],
+                               stdin=subprocess.DEVNULL, check=False)
+                _ensure_docker_in_path()
+            if not ok and need_docker and not shutil.which("docker"):
+                print(tr("[!] Otomatik Docker kurulumu başarısız oldu. Lütfen Docker Desktop'ı manuel yükleyin."))
+
+        if _wsl_ready():
+            if config_changed:
+                print(tr('[*] Yeni WSL2 ayarlarının aktif olması için WSL yeniden başlatılıyor...'))
+                subprocess.run(["wsl", "--shutdown"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                time.sleep(2)
+            distro = ensure_wsl_ubuntu()
+            wsl_ok = bool(distro) and ensure_wsl_qemu(distro)
+        else:
+            need_reboot = True
+
+    docker_ok = False
+    if shutil.which("docker") and not need_reboot:
+        try:
+            subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            docker_ok = True
+        except subprocess.CalledProcessError:
+            docker_exe = r"C:\Program Files\Docker\Docker\Docker Desktop.exe"
+            if os.path.exists(docker_exe):
+                print(tr('[*] Docker Desktop başlatılıyor...'))
+                subprocess.Popen([docker_exe])
+                for _ in range(60):
+                    try:
+                        subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                        print(tr('[+] Docker servisi hazır!'))
+                        docker_ok = True
+                        break
+                    except subprocess.CalledProcessError:
+                        time.sleep(2)
+                else:
+                    if first_run:
+                        need_reboot = True
+
+    _enable_docker_autostart_windows()
+
+    if first_run:
+        if need_reboot:
+            os.makedirs(core.HOME_DIR, exist_ok=True)
+            with open(core.WELCOME_DONE_FLAG, "w", encoding="utf-8") as f:
+                f.write("reboot")
+            print("\n" + tr('[+] Tüm bileşenler kuruldu! Etkinleşmesi için bilgisayarı şimdi BİR KEZ yeniden başlatın.'))
+            ans = input(tr('Bilgisayar şimdi yeniden başlatılsın mı? (e/h): ')).strip().lower()
+            if ans in ("e", "y"):
+                subprocess.run(["shutdown", "/r", "/t", "5"], check=False)
+            pause_and_exit(0)
+        if docker_ok or wsl_ok:
+            os.makedirs(core.HOME_DIR, exist_ok=True)
+            with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
+                f.write("ok")
+            if os.path.isfile(core.WELCOME_DONE_FLAG):
+                try:
+                    os.remove(core.WELCOME_DONE_FLAG)
+                except OSError:
+                    pass
+            print(tr('[+] İlk kurulum tamamlandı. Bir sonraki açılışta tekrar sorulmayacak.'))
+
+    if check_windows_kvm():
+        print(tr('[+] Windows WSL2 KVM Donanım Hızlandırması AKTİF!'))
+        return True
+
+    print(tr('[i] KVM kapalı: sanal makineler emülatör modunda çalışır (yavaş). '
+             'BIOS/UEFI VT-x/AMD-V, WSL2 nested virtualization ve Docker Desktop yeniden başlatma gerekebilir.'))
+    if first_run:
+        print(tr('\n[!] UYARI: Windows WSL2 içinde KVM donanım hızlandırması aktif değil!'))
+        choice = input(tr('Yine de yavaş modda (KVM olmadan) devam etmek ister misiniz? (e/h): ')).strip().lower()
+        if choice not in ("e", "y"):
+            pause_and_exit(0)
+    return False
+
+
+def setup_linux_environment(distro):
+    sudo = "" if is_admin() else "sudo "
+    docker = get_docker_cmd()
+    if os.path.exists(core.ENV_READY_FLAG) and shutil.which("docker"):
+        try:
+            subprocess.run(docker + ["info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            return os.path.exists("/dev/kvm")
+        except Exception:
+            pass
+
+    print("[*] Sistem gereksinimleri kontrol ediliyor (Docker, QEMU, FreeRDP)...")
+    if not shutil.which("docker"):
+        print(tr('[*] {} üzerinde Docker kuruluyor...').format(distro.capitalize()))
+        if distro in ["ubuntu", "debian"]:
+            os.system(f"{sudo}apt-get update && {sudo}apt-get install -y docker.io qemu-kvm && ({sudo}apt-get install -y freerdp3-x11 || {sudo}apt-get install -y freerdp2-x11 || true)")
+        elif distro == "arch":
+            os.system(f"{sudo}pacman -Sy --noconfirm docker qemu-base freerdp")
+        elif distro == "fedora":
+            os.system(f"{sudo}dnf install -y docker qemu-kvm freerdp")
+        elif distro == "opensuse":
+            os.system(f"{sudo}zypper install -y docker qemu-kvm freerdp")
+        elif distro == "alpine":
+            qpkg = "qemu-system-aarch64" if get_host_arch() == "arm64" else "qemu-system-x86_64"
+            os.system(f"{sudo}apk add --no-cache docker {qpkg} freerdp")
+        elif distro == "gentoo":
+            res = os.system(f"{sudo}emerge --noreplace app-containers/docker app-containers/docker-cli app-emulation/qemu net-misc/freerdp")
+            if res != 0 or not shutil.which("docker"):
+                print(tr('\n[!] Gentoo üzerinde paket kurulumu USE flag onayı nedeniyle tamamlanamadı.'))
+                print("    1. sudo emerge --autounmask-write app-containers/docker app-containers/docker-cli app-emulation/qemu net-misc/freerdp")
+                print(tr('    2. sudo etc-update'))
+                print("    3. sudo emerge app-containers/docker app-containers/docker-cli app-emulation/qemu net-misc/freerdp")
+                pause_and_exit(1)
+        elif distro == "nixos":
+            print(tr("[!] NixOS algılandı. configuration.nix içine 'virtualisation.docker.enable = true;' ve 'pkgs.freerdp' ekleyin."))
+            pause_and_exit(1)
+    else:
+        install_linux_rdp_client(distro, sudo)
+
+    if not shutil.which("docker"):
+        print(tr("\n[!] HATA: 'docker' komutu bulunamadı."))
+        pause_and_exit(1)
+
+    if distro != "nixos":
+        if shutil.which("systemctl"):
+            os.system(f"{sudo}systemctl enable --now docker")
+        elif shutil.which("rc-service"):
+            os.system(f"{sudo}rc-update add docker default && {sudo}rc-service docker start")
+
+    user = os.environ.get("USER", "")
+    if user:
+        os.system(f"{sudo}usermod -aG docker,kvm {user}")
+
+    os.makedirs(core.HOME_DIR, exist_ok=True)
+    with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
+        f.write("ok")
+    return os.path.exists("/dev/kvm")
+
+
+def _docker_ready_macos(timeout=180):
+    docker = get_docker_cmd()
+
+    def ready():
+        try:
+            return subprocess.run(docker + ["info"], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=10).returncode == 0
+        except Exception:
+            return False
+
+    if ready():
+        return True
+    print(tr('[*] Docker Desktop başlatılıyor, hazır olması bekleniyor...'))
+    subprocess.Popen(["open", "-ga", "Docker"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.time() + timeout
+    while time.time() < end:
+        if ready():
+            print(tr('[+] Docker hazır!'))
+            return True
+        time.sleep(2)
+    print(tr('[!] Docker zamanında yanıt vermedi. Docker Desktop penceresini kontrol edip tekrar deneyin.'))
+    return False
+
+
+def setup_macos_environment():
+    _ensure_docker_in_path()
+    print(tr('[*] Tüm macOS bağımlılıkları kuruluyor (Homebrew, Docker, QEMU, FreeRDP)...'))
+    has_brew = _install_homebrew_macos(gui=False)
+    if has_brew:
+        pkgs = []
+        if not shutil.which("qemu-system-x86_64") or not shutil.which("qemu-system-aarch64"):
+            pkgs.append("qemu")
+        if not shutil.which("websockify"):
+            pkgs.append("websockify")
+        if not native_novnc_dir():
+            pkgs.append("novnc")
+        if not find_rdp_bin():
+            pkgs.append("freerdp")
+        if pkgs:
+            print(tr('[*] Homebrew üzerinden QEMU / noVNC / websockify kuruluyor...'))
+            subprocess.run(["brew", "install", *pkgs], check=False)
+        if not shutil.which("docker") and not os.path.exists("/Applications/Docker.app"):
+            print(tr('[*] Homebrew üzerinden Docker Desktop kuruluyor...'))
+            subprocess.run(["brew", "install", "--cask", "docker"], check=False)
+            _ensure_docker_in_path()
+    if not shutil.which("docker") and not os.path.exists("/Applications/Docker.app"):
+        _install_docker_dmg_macos(gui=False)
+        _ensure_docker_in_path()
+    if not shutil.which("docker") and not os.path.exists("/Applications/Docker.app"):
+        print(tr("[!] macOS üzerinde Docker bulunamadı. Homebrew ile 'brew install --cask docker' çalıştırın veya Docker Desktop kurun."))
+        pause_and_exit(1)
+    if not _docker_ready_macos():
+        pause_and_exit(1)
+    _ensure_docker_login_item_macos()
+    os.makedirs(core.HOME_DIR, exist_ok=True)
+    with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
+        f.write("ok")
+    if check_macos_hvf():
+        print(tr('[+] macOS Hypervisor.framework (HVF) AKTİF! kurulu sistemler için yerel QEMU yolunu kullanacak.'))
+    kvm = check_docker_kvm(["docker"], force=True)
+    if check_macos_hvf() and not kvm:
+        print(tr('[i] Docker Desktop /dev/kvm sunmuyor; macOS kurulumu yavaş olabilir, sonraki başlatmalarda HVF kullanılır.'))
+    return kvm
+
+
+def prompt_hardware_settings(item, total_cpu, total_ram, current_cfg, is_new_install=True):
+    vm_id = get_vm_id(item)
+    print(tr('\n--- {} | Kurulum & Donanım Ayarları (Sistem: {} CPU, {} GB RAM) ---').format(item['name'], total_cpu, total_ram))
+    print(tr("[i] Varsayılan/mevcut değerleri kabul etmek için doğrudan Enter'a basın.\n"))
+    storage_dir = current_cfg["storage_dir"]
+    if is_new_install:
+        print(tr('  -> Dosyalar şuraya kaydedilecek: {}').format(storage_dir))
+
+    while True:
+        ram_in = input(tr('  -> RAM Miktarı (GB) [Mevcut: {}]: ').format(current_cfg['ram_gb'])).strip()
+        if not ram_in:
+            ram_gb = current_cfg["ram_gb"]
+            break
+        if ram_in.isdigit() and 1 <= int(ram_in) <= total_ram:
+            ram_gb = int(ram_in)
+            break
+        print(tr('     Lütfen 1 ile {} arasında bir sayı girin.').format(total_ram))
+
+    while True:
+        cpu_in = input(tr('  -> CPU Çekirdek Sayısı [Mevcut: {}]: ').format(current_cfg['cpu_cores'])).strip()
+        if not cpu_in:
+            cpu_cores = current_cfg["cpu_cores"]
+            break
+        if cpu_in.isdigit() and 1 <= int(cpu_in) <= total_cpu:
+            cpu_cores = int(cpu_in)
+            break
+        print(tr('     Lütfen 1 ile {} arasında bir sayı girin.').format(total_cpu))
+
+    disk_gb = current_cfg["disk_gb"]
+    if is_new_install:
+        while True:
+            disk_in = input(tr('  -> Disk Boyutu (GB) [Varsayılan: {}]: ').format(disk_gb)).strip()
+            if not disk_in:
+                break
+            if disk_in.isdigit() and 8 <= int(disk_in) <= 2048:
+                disk_gb = int(disk_in)
+                break
+            print(tr('     Lütfen en az 8 GB olacak şekilde bir sayı girin.'))
+
+    while True:
+        port_in = input(tr('  -> Web Port Numarası [Mevcut: {}]: ').format(current_cfg['web_port'])).strip()
+        if not port_in:
+            web_port = current_cfg["web_port"]
+            break
+        if port_in.isdigit() and 1024 <= int(port_in) <= 65535:
+            web_port = int(port_in)
+            break
+        print(tr('     Lütfen 1024 ile 65535 arasında geçerli bir port girin.'))
+
+    rdp_port = current_cfg.get("rdp_port", DEFAULT_RDP_PORT)
+    vnc_port = current_cfg.get("vnc_port", DEFAULT_VNC_PORT)
+    if item["family"] == "windows":
+        while True:
+            rdp_in = input(tr('  -> Sesli RDP Port Numarası [Mevcut: {}]: ').format(rdp_port)).strip()
+            if not rdp_in:
+                break
+            if rdp_in.isdigit() and 1024 <= int(rdp_in) <= 65535 and int(rdp_in) != web_port:
+                rdp_port = int(rdp_in)
+                break
+            print(tr('     Lütfen Web portundan farklı, 1024-65535 arasında bir port girin.'))
+    else:
+        while True:
+            vnc_in = input(tr('  -> Yerel VNC Port Numarası [Mevcut: {}]: ').format(vnc_port)).strip()
+            if not vnc_in:
+                break
+            if vnc_in.isdigit() and 1024 <= int(vnc_in) <= 65535 and int(vnc_in) != web_port:
+                vnc_port = int(vnc_in)
+                break
+            print(tr('     Lütfen Web portundan farklı, 1024-65535 arasında bir port girin.'))
+
+    new_cfg = {
+        "ram_gb": ram_gb,
+        "cpu_cores": cpu_cores,
+        "disk_gb": disk_gb,
+        "web_port": web_port,
+        "rdp_port": rdp_port,
+        "vnc_port": vnc_port,
+        "storage_dir": storage_dir
+    }
+    for k, _, _ in QEMU_HW_FIELDS:
+        new_cfg[k] = current_cfg.get(k, item.get(k, ""))
+    new_cfg["qemu_args"] = current_cfg.get("qemu_args", "")
+    if input(tr('  -> QEMU Donanım Türlerini Özelleştir (e/h) [Varsayılan: h]: ')).strip().lower() in ("e", "y"):
+        new_cfg.update(prompt_qemu_hw_settings(new_cfg))
+    return new_cfg
+
+
+def prompt_qemu_hw_settings(current_cfg):
+    print(f"\n--- {tr('QEMU Donanım Türleri')} ---")
+    print(tr('  [i] Seçenekler için Enter = mevcut/varsayılan, "-" = otomatik'))
+    out = {}
+    for key, label, opts in QEMU_HW_FIELDS:
+        cur = current_cfg.get(key, "") or "auto"
+        choices_str = ", ".join(o or "auto" for o in opts)
+        while True:
+            val = input(f"  {tr(label)} ({choices_str}) [{cur}]: ").strip()
+            if not val:
+                out[key] = current_cfg.get(key, "")
+                break
+            try:
+                out[key] = normalize_qemu_hw_value(key, val)
+                break
+            except ValueError as e:
+                print(f"  [!] {e}")
+    cur_args = current_cfg.get("qemu_args", "")
+    args_val = input(f"  {tr('Ek QEMU Argümanları (yok: -)')} [{cur_args}]: ").strip()
+    if args_val:
+        out["qemu_args"] = "" if args_val == "-" else args_val
+    return out
+
+
+def ask_network_mode(item, cfg):
+    if is_ios_vm(item):
+        cfg["lan_access"] = False
+        return
+    print(tr('\n--- Ağ Erişimi Seçin ---'))
+    print(tr('  [1] Yalnızca Bu Bilgisayar (Localhost - 127.0.0.1)'))
+    print(tr('  [2] Yerel Ağda Aç (LAN - Aynı modeme bağlı herkes erişebilir)'))
+    choice = input(tr('Seçiminiz [Varsayılan: 1]: ')).strip() or "1"
+    cfg["lan_access"] = (choice == "2")
+
+
+def start_installed_menu(kvm_enabled, total_cpu, total_ram):
+    installed = get_installed_vms(total_cpu, total_ram)
+    if not installed:
+        print(tr("\n[i] Henüz kurulu bir işletim sistemi yok. Önce 'Yeni İşletim Sistemi Kur' seçeneğini kullanın."))
+        return
+    print(tr('\n--- Başlatılacak Kurulu Sistemi Seçin ---'))
+    for idx, item in enumerate(installed, 1):
+        c = item["config"]
+        tag = get_family_label(item["family"])
+        print(f"  [{idx}] [{tag}] {item['name']} ({item['size_gb']} GB | {c['ram_gb']}GB RAM, {c['cpu_cores']} CPU, Port:{c['web_port']})")
+        print(tr('      Dizin: {}').format(item['path']))
+    print(tr('  [0] Geri Dön'))
+    choice = input(tr('\nSeçiminiz: ')).strip()
+    if choice == "0" or not choice.isdigit():
+        return
+    idx = int(choice) - 1
+    if 0 <= idx < len(installed):
+        target = installed[idx]
+        ask_network_mode(target, target["config"])
+        launch_container(kvm_enabled, target, target["config"], ask_connection(target, target["config"]))
+
+
+def install_custom_iso(kvm_enabled, total_cpu, total_ram):
+    print(tr("\n--- Özel ISO URL'si ile Sistem Kurulumu ---"))
+    print(tr('[i] Doğrudan indirilebilir .iso, .qcow2 veya .img bağlantısı girebilirsiniz.'))
+    custom_name = input(tr('  -> Sistem Adı (Örn: EndeavourOS, Haiku, ReactOS): ')).strip()
+    if not custom_name:
+        return
+    iso_url = input(tr('  -> ISO / İmaj İndirme Bağlantısı (URL): ')).strip()
+    if not iso_url.startswith(("http://", "https://")):
+        print(tr('[!] Geçerli bir HTTP/HTTPS bağlantısı girmelisiniz.'))
+        return
+    default_arch = "2" if get_host_arch() == "arm64" else "1"
+    arch_choice = input(tr('  -> Mimari ([1] x86_64, [2] arm64) [Varsayılan: {}]: ').format(default_arch)).strip() or default_arch
+    arch = "arm64" if arch_choice == "2" else "x86_64"
+    if arch != get_host_arch():
+        print(tr('[!] UYARI: Çapraz mimari emülasyonu ({} -> {}) KVM olmadan TCG ile çalışır ve belirgin şekilde YAVAŞ olacaktır.').format(get_host_arch(), arch))
+    target = {
+        "family": "custom",
+        "arch": arch,
+        "name": custom_name,
+        "version": iso_url,
+        "image": "qemux/qemu-arm:latest" if arch == "arm64" else "qemux/qemu:latest",
+        "default_disk": 32
+    }
+    if is_name_taken(target):
+        print(tr('[!] Bu ad mevcut bir sistemle çakışıyor. Farklı bir ad girin.'))
+        return
+    default_cfg = assign_free_ports(load_vm_config(target, total_cpu, total_ram), get_installed_vms(total_cpu, total_ram))
+    new_cfg = prompt_hardware_settings(target, total_cpu, total_ram, default_cfg, is_new_install=True)
+    launch_container(kvm_enabled, target, new_cfg)
+
+
+def install_new_menu(kvm_enabled, total_cpu, total_ram):
+    print(tr('\n--- Hangi Platformu Kurmak İstersiniz? ---'))
+    print("  [1] macOS (Sequoia, Sonoma, Ventura, Monterey, Big Sur)")
+    print(tr('  [2] Windows (Windows 11/10/8.1/7 + Windows 11/10 ARM64)'))
+    print(tr('  [3] Linux (23 x86_64 + 10 ARM64 Dağıtım)'))
+    print(tr('  [4] BSD (FreeBSD, OpenBSD, NetBSD - x86_64 & ARM64)'))
+    print("  [5] Android (Bliss OS 16/15/14, Android-x86 9.0/8.1)")
+    print(tr('  [6] iOS (vphone-windows / qemu-ios - Gerçek iOS VM)'))
+    print(tr("  [7] Özel ISO URL'si ile Kur"))
+    print(tr('  [0] Geri Dön'))
+    fam_choice = input(tr('\nPlatform Seçiminiz (0-7): ')).strip()
+    if fam_choice == "7":
+        install_custom_iso(kvm_enabled, total_cpu, total_ram)
+        return
+    family_map = {"1": "macos", "2": "windows", "3": "linux", "4": "bsd", "5": "android", "6": "ios"}
+    if fam_choice not in family_map:
+        return
+    family = family_map[fam_choice]
+    available = [val for val in OS_CATALOG.values() if val["family"] == family and not is_vm_installed(val)]
+    if not available:
+        print(tr('\n[i] Desteklenen tüm {} sürümleri zaten kurulu!').format(get_family_label(family)))
+        return
+    arches = {get_vm_arch(val) for val in available}
+    if len(arches) > 1:
+        def_a = "2" if get_host_arch() == "arm64" else "1"
+        ac = input(tr('  -> İşlemci Mimarisi ([1] x86_64, [2] arm64, [3] Tümü) [Varsayılan: {}]: ').format(def_a)).strip() or def_a
+        if ac == "1":
+            available = [val for val in available if get_vm_arch(val) == "x86_64"]
+        elif ac == "2":
+            available = [val for val in available if get_vm_arch(val) == "arm64"]
+    print(tr('\n--- Kurulacak Yeni {} Sürümünü Seçin ---').format(get_family_label(family)))
+    for idx, val in enumerate(available, 1):
+        print(f"  [{idx}] {val['name']}")
+    print(tr('  [0] Geri Dön'))
+    choice = input(tr('\nSeçiminiz: ')).strip()
+    if choice == "0" or not choice.isdigit():
+        return
+    idx = int(choice) - 1
+    if 0 <= idx < len(available):
+        target = available[idx]
+        if get_vm_arch(target) != get_host_arch():
+            print(tr('[!] UYARI: Çapraz mimari emülasyonu ({} -> {}) KVM olmadan TCG ile çalışır ve belirgin şekilde YAVAŞ olacaktır.').format(get_host_arch(), get_vm_arch(target)))
+        default_cfg = assign_free_ports(load_vm_config(target, total_cpu, total_ram), get_installed_vms(total_cpu, total_ram))
+        new_cfg = prompt_hardware_settings(target, total_cpu, total_ram, default_cfg, is_new_install=True)
+        launch_container(kvm_enabled, target, new_cfg)
+
+
+def stop_containers_menu(total_cpu, total_ram):
+    docker = get_docker_cmd()
+    print(tr('[*] Çalışan tüm ZeroVM konteynerleri durduruluyor...'))
+    for item in OS_CATALOG.values():
+        subprocess.run(docker + ["stop", get_container_name(item)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for item in get_installed_vms(total_cpu, total_ram):
+        if is_ios_vm(item) or is_wsl_qemu_vm(item):
+            if vm_state(docker, item) == "running":
+                power_action(docker, item, "stop")
+        else:
+            subprocess.run(docker + ["stop", get_container_name(item)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(tr('[+] Tüm sanal makineler güvenli şekilde durduruldu.'))
+
+
+def delete_single_vm(total_cpu, total_ram):
+    docker = get_docker_cmd()
+    installed = get_installed_vms(total_cpu, total_ram)
+    if not installed:
+        print(tr('\n[i] Sistemde kurulu herhangi bir sanal işletim sistemi bulunamadı.'))
+        return
+    print(tr('\n--- Silmek İstediğiniz Kurulu Sistemi Seçin ---'))
+    for idx, item in enumerate(installed, 1):
+        print(f"  [{idx}] {item['name']} ({item['size_gb']} GB) -> {item['path']}")
+    print(tr('  [0] Geri Dön'))
+    choice = input(tr('\nSeçiminiz: ')).strip()
+    if choice == "0" or not choice.isdigit():
+        return
+    idx = int(choice) - 1
+    if 0 <= idx < len(installed):
+        target = installed[idx]
+        confirm = input(tr("[!] '{}' ve TÜM VERİLERİ ({} GB) silinecek. Emin misiniz? (e/h): ").format(target['name'], target['size_gb'])).strip().lower()
+        if confirm in ("e", "y"):
+            if remove_vm(docker, target):
+                print(tr('[+] {} başarıyla silindi.').format(target['name']))
+            else:
+                print(tr('[!] Bazı dosyalar silinemedi (izin sorunu olabilir).'))
+
+
+def delete_icons_cli():
+    if not os.path.isdir(core.ICON_ROOT):
+        print("[i] Silinecek logo yok.")
+        return
+    count = len([n for n in os.listdir(core.ICON_ROOT) if os.path.isfile(os.path.join(core.ICON_ROOT, n))])
+    if input(tr('{} logo dosyası silinecek (arayüzde harf rozetine dönülür). Emin misiniz? (e/h): ').format(count)).strip().lower() not in ("e", "y"):
+        return
+    print("[+] Logolar silindi." if remove_tree(core.ICON_ROOT) else tr('[!] Logo klasörü silinemedi.'))
+
+
+def full_uninstall(total_cpu, total_ram):
+    docker = get_docker_cmd()
+    installed = get_installed_vms(total_cpu, total_ram)
+    print(tr('\n[!!!] DİKKAT: ZEROVM TAM KALDIRMA İŞLEMİ [!!!]'))
+    print(tr('Bu işlem aşağıdakilerin TAMAMINI sisteminizden kalıcı olarak silecektir:'))
+    print(tr('  1. Çalışan veya durdurulmuş tüm ZeroVM konteynerleri'))
+    print(tr("  2. İndirilen Docker imajları (dockurr/*, qemux/*)"))
+    print(tr('  3. Kurulu olan tüm işletim sistemleri ve sanal diskler:'))
+    for item in installed:
+        print(f"     - {item['name']} -> {item['path']}")
+    print(tr('  4. Paylaşılan dosyalar, anlık görüntüler, yedekler ve logolar: {}').format(core.HOME_DIR))
+    print(tr('  5. Eski sürümlerden kalan dağınık ZeroVM klasörleri'))
+    confirm = input(tr("ZeroVM'i ve her şeyi tamamen kaldırmak istediğinize emin misiniz? (EVET yazın): ")).strip()
+    if confirm.upper() not in ("EVET", "YES"):
+        print(tr('[*] Kaldırma işlemi iptal edildi.'))
+        return
+
+    uninstall_all(docker, installed)
+
+
+def pick_vm(total_cpu, total_ram):
+    installed = get_installed_vms(total_cpu, total_ram)
+    if not installed:
+        print("\n[i] Kurulu sistem yok.")
+        return None
+    print()
+    for idx, vm in enumerate(installed, 1):
+        state = container_state(get_docker_cmd(), get_container_name(vm)) or tr('kapalı')
+        print(f"  [{idx}] {vm['name']} ({state})")
+    print(tr('  [0] Geri Dön'))
+    choice = input(tr('\nSistem seçin: ')).strip()
+    if choice.isdigit() and 1 <= int(choice) <= len(installed):
+        return installed[int(choice) - 1]
+    return None
+
+
+def submenu(title, entries):
+    """entries: (etiket, işlev) listesi. 0 ile geri dönülür."""
+    while True:
+        print(f"\n---------- {title} ----------")
+        for idx, (label, _) in enumerate(entries, 1):
+            print(f"  [{idx}] {label}")
+        print(tr('  [0] Geri Dön'))
+        choice = input(tr('\nSeçiminiz: ')).strip()
+        if choice == "0":
+            return
+        if choice.isdigit() and 1 <= int(choice) <= len(entries):
+            try:
+                entries[int(choice) - 1][1]()
+            except (OSError, shutil.Error, tarfile.TarError) as e:
+                print(f"[!] Hata: {e}")
+        else:
+            print(tr('Geçersiz seçim.'))
+
+
+def ask_paths(prompt):
+    raw = input(prompt).strip().strip('"').strip("'")
+    return os.path.expanduser(raw) if raw else ""
+
+
+def send_to_vm(vm):
+    path = ask_paths(tr('Gönderilecek dosya/klasör yolu: '))
+    if path:
+        copy_items([path], get_shared_dir(vm))
+        print(shared_help(vm))
+
+
+def receive_from_vm(vm):
+    folder = get_shared_dir(vm)
+    names = sorted(os.listdir(folder))
+    if not names:
+        print(tr('[i] Paylaşım klasörü boş. Önce sanal sistemin içinden dosyayı oraya kopyalayın.'))
+        print(shared_help(vm))
+        return
+    for idx, name in enumerate(names, 1):
+        print(f"  [{idx}] {name}")
+    choice = input(tr('Alınacak numara (0: vazgeç): ')).strip()
+    if choice.isdigit() and 1 <= int(choice) <= len(names):
+        dest = ask_paths(tr('Kaydedilecek klasör: '))
+        if os.path.isdir(dest):
+            copy_items([os.path.join(folder, names[int(choice) - 1])], dest)
+        else:
+            print(tr('[!] Klasör bulunamadı.'))
+
+
+def backup_cli(vm):
+    folder = ask_paths(tr('Yedeğin kaydedileceği klasör [Enter: {}]: ').format(core.BACKUP_ROOT))
+    if not folder:
+        folder = core.BACKUP_ROOT
+        os.makedirs(folder, exist_ok=True)
+    if os.path.isdir(folder):
+        backup_vm(get_docker_cmd(), vm, unique_path(folder, f"{get_vm_id(vm)}-yedek.tar"))
+    else:
+        print(tr('[!] Klasör bulunamadı.'))
+
+
+def restore_cli():
+    path = ask_paths(tr('Yedek dosyasının yolu (.tar) [Enter: yedekler klasöründen seç]: '))
+    if not path:
+        names = sorted(n for n in os.listdir(core.BACKUP_ROOT) if n.endswith(".tar")) if os.path.isdir(core.BACKUP_ROOT) else []
+        if not names:
+            print(tr('[i] {} içinde yedek yok.').format(core.BACKUP_ROOT))
+            return
+        for idx, name in enumerate(names, 1):
+            print(f"  [{idx}] {name}")
+        choice = input(tr('Numara (0: vazgeç): ')).strip()
+        if not (choice.isdigit() and 1 <= int(choice) <= len(names)):
+            return
+        path = os.path.join(core.BACKUP_ROOT, names[int(choice) - 1])
+    restore_vm(path)
+
+
+def clone_cli(vm):
+    name = input(tr('Klonun adı: ')).strip()
+    if name:
+        clone_vm(get_docker_cmd(), vm, name)
+
+
+def settings_cli(vm):
+    print(tr("[i] Değiştirmek istemediğiniz alanda Enter'a basın."))
+    changes = {}
+    for key, label in (("label", tr('Ad')), ("notes", tr('Not')), ("ram_gb", tr('RAM (GB)')), ("cpu_cores", "CPU"),
+                       ("disk_gb", tr('Disk (GB, yalnızca büyür)')), ("web_port", tr('Web portu')), ("rdp_port", tr('RDP portu')),
+                       ("vnc_port", tr('VNC portu')), ("extra_ports", tr('Port yönlendirme (2222:22,8080:80 | yok: -)')),
+                       ("shared", tr('Paylaşımlı klasör (e/h)'))):
+        current = vm["name"] if key == "label" else vm["config"].get(key, True if key == "shared" else "")
+        value = input(f"  {label} [{current}]: ").strip()
+        if value:
+            changes[key] = value.lower() in ("e", "y") if key == "shared" else ("" if value == "-" else value)
+    if input(tr('  -> QEMU Donanım Türlerini Özelleştir (e/h) [Varsayılan: h]: ')).strip().lower() in ("e", "y"):
+        changes.update(prompt_qemu_hw_settings(vm["config"]))
+    try:
+        update_settings(vm, changes)
+        print(tr('[+] Kaydedildi. Yeniden başlatınca uygulanır.'))
+    except ValueError as e:
+        print(f"[!] {e}")
+
+
+def snapshot_cli(vm, action):
+    docker = get_docker_cmd()
+    names = list_snapshots(vm)
+    if action == "take":
+        take_snapshot(docker, vm, input(tr('Anlık görüntü adı: ')))
+        return
+    if not names:
+        print(tr('[i] Anlık görüntü yok.'))
+        return
+    for idx, name in enumerate(names, 1):
+        print(f"  [{idx}] {name}")
+    choice = input(tr('Numara (0: vazgeç): ')).strip()
+    if not choice.isdigit() or not 1 <= int(choice) <= len(names):
+        return
+    name = names[int(choice) - 1]
+    if input(tr("'{}' için emin misiniz? (e/h): ").format(name)).strip().lower() not in ("e", "y"):
+        return
+    if action == "restore":
+        restore_snapshot(docker, vm, name)
+    else:
+        delete_snapshot(vm, name)
+
+
+def language_menu():
+    print("\n--- Dil / Language ---")
+    print(tr('  [1] Türkçe\n  [2] English\n  [0] Geri / Back'))
+    choice = input("> ").strip()
+    if choice in ("1", "2"):
+        set_lang("tr" if choice == "1" else "en")
+        print(tr('[+] Dil değiştirildi: Türkçe') if choice == "1" else "[+] Language changed: English")
+
+
+def first_run_welcome_cli():
+    if os.path.exists(core.ENV_READY_FLAG):
+        return
+    if os.path.isfile(core.WELCOME_DONE_FLAG):
+        try:
+            with open(core.WELCOME_DONE_FLAG, "r", encoding="utf-8") as f:
+                if f.read().strip() == "reboot":
+                    print("\n" + tr('[*] Önceki kurulum devam ettiriliyor...'))
+                    return
+            os.remove(core.WELCOME_DONE_FLAG)
+        except OSError:
+            pass
+    print("\n=== Dil / Language ===")
+    print("  [1] Türkçe")
+    print("  [2] English")
+    lc = input("Seçiminiz / Choice [1-2]: ").strip()
+    if lc in ("1", "2"):
+        set_lang("tr" if lc == "1" else "en")
+    specs = get_detailed_specs()
+    deps = get_dependency_status()
+    recs = get_vm_recommendations(specs)
+    print("\n" + tr('=== ZeroVM Karşılama ve İlk Kurulum ==='))
+    print("\n" + tr('[1] Sistem Özellikleri'))
+    print(f"  OS     : {specs['os']}")
+    print(f"  CPU    : {specs['cpu_name']} ({specs['cpu_cores']} CPU)")
+    print(f"  RAM    : {specs['ram_gb']} GB")
+    print(f"  GPU    : {specs['gpu_name']}")
+    print(f"  KVM    : {'AKTİF' if specs['kvm'] else 'KAPALI'}")
+    print("\n" + tr('[2] Gerekli Programlar ve Bağımlılıklar'))
+    for d in deps:
+        mark = "✓" if d["ok"] else "✗"
+        print(f"  [{mark}] {d['name']}")
+    print("\n" + tr('[3] Akıcı Çalışacak Sanal Makineler'))
+    for r in recs:
+        mark = "✓" if r["ok"] else "!"
+        print(f"  [{mark}] {r['name']}: {r['note']}")
+    print("\n" + tr('[4] Kurulum Konumu'))
+    chosen = input(tr('ZeroVM veri klasörü [Varsayılan: {}]: ').format(core.HOME_DIR)).strip()
+    if chosen:
+        set_home_dir(chosen)
+    if any(not d["ok"] for d in deps):
+        ans = input(tr('Eksik (✗) bağımlılıklar kurulup devam edilsin mi? (E/h): ')).strip().lower()
+        if ans in ("h", "n"):
+            pause_and_exit(0)
+    os.makedirs(core.HOME_DIR, exist_ok=True)
+
+
+def main():
+    try:
+        migrate_old_layout()
+        print("==================================================")
+        print(tr('      ZeroVM - Evrensel Sanal Sistem Yöneticisi   '))
+        print("==================================================\n")
+        system, distro = get_os_info()
+        total_cpu, total_ram = get_host_specs()
+        print(tr('[*] Ana Sistem : {} ({}) | Donanım: {} CPU, {} GB RAM').format(system.upper(), distro.capitalize(), total_cpu, total_ram))
+        print(tr('[*] Veri Klasörü: {}').format(core.HOME_DIR))
+
+        first_run_welcome_cli()
+        if system == "windows":
+            kvm = setup_windows_environment(max(4, total_ram // 2), max(2, total_cpu // 2))
+        elif system == "linux":
+            kvm = setup_linux_environment(distro)
+        elif system == "darwin":
+            kvm = setup_macos_environment()
+        else:
+            print(tr('[!] Desteklenmeyen işletim sistemi.'))
+            pause_and_exit(1)
+        docker = get_docker_cmd()
+
+        def on_vm(func):
+            def run():
+                vm = pick_vm(total_cpu, total_ram)
+                if vm:
+                    func(vm)
+            return run
+
+        def start(vm):
+            ask_network_mode(vm, vm["config"])
+            launch_container(kvm, vm, vm["config"], ask_connection(vm, vm["config"]))
+
+        def info(vm):
+            print("\n" + vm_info(docker, vm))
+
+        def system_menu():
+            submenu(tr('Sistem'), [
+                (tr('Yeni Kur'), lambda: install_new_menu(kvm, total_cpu, total_ram)),
+                (tr('Ayarlar'), on_vm(settings_cli)),
+                (tr('Klonla'), on_vm(clone_cli)),
+                (tr('Bilgi'), on_vm(info)),
+                (tr('Sil'), lambda: delete_single_vm(total_cpu, total_ram))])
+
+        def power_menu():
+            submenu(tr('Güç'), [
+                (tr('Başlat'), on_vm(start)),
+                (tr('Kapat'), on_vm(lambda vm: power_action(docker, vm, "stop"))),
+                (tr('Yeniden Başlat'), on_vm(lambda vm: restart_vm(docker, kvm, vm))),
+                (tr('Duraklat'), on_vm(lambda vm: power_action(docker, vm, "pause"))),
+                (tr('Devam Ettir'), on_vm(lambda vm: power_action(docker, vm, "unpause"))),
+                (tr('Zorla Kapat (veri kaybı olabilir)'), on_vm(lambda vm: power_action(docker, vm, "kill"))),
+                (tr('Tümünü Kapat'), lambda: stop_containers_menu(total_cpu, total_ram))])
+
+        def file_menu():
+            submenu(tr('Dosya'), [
+                (tr('Sisteme Dosya/Klasör Gönder'), on_vm(send_to_vm)),
+                (tr('Sistemden Dosya/Klasör Al'), on_vm(receive_from_vm)),
+                (tr('Paylaşım Klasörünü Aç'), on_vm(lambda vm: open_folder(get_shared_dir(vm)))),
+                (tr('Sistem İçinden Nasıl Erişilir?'), on_vm(lambda vm: print(shared_help(vm))))])
+
+        def backup_menu():
+            submenu(tr('Yedek'), [(tr('Yedek Al'), on_vm(backup_cli)), (tr('Yedekten Yükle'), restore_cli)])
+
+        def snapshot_menu():
+            submenu(tr('Anlık Görüntü'), [
+                (tr('Al'), on_vm(lambda vm: snapshot_cli(vm, "take"))),
+                (tr('Geri Dön'), on_vm(lambda vm: snapshot_cli(vm, "restore"))),
+                (tr('Sil'), on_vm(lambda vm: snapshot_cli(vm, "delete")))])
+
+        def tools_menu():
+            submenu(tr('Araçlar'), [
+                (tr('Tarayıcıda Aç'), on_vm(lambda vm: open_web(docker, vm))),
+                (tr('Günlükler'), on_vm(lambda vm: show_logs(docker, vm))),
+                (tr('Kaynak Kullanımı'), lambda: show_stats(docker)),
+                (tr('Depolama Klasörünü Aç'), on_vm(lambda vm: open_folder(vm["path"]))),
+                (tr('İmajı Güncelle'), on_vm(lambda vm: update_image(docker, vm["image"]))),
+                (tr('Kurulum Dosyalarını Temizle'), lambda: cleanup_media_menu(total_cpu, total_ram)),
+                (tr('Arayüz Logolarını Sil'), delete_icons_cli)])
+
+        menus = {"1": system_menu, "2": power_menu, "3": file_menu, "4": backup_menu, "5": tools_menu, "7": snapshot_menu, "8": language_menu}
+        while True:
+            print(tr('\n================ ZEROVM ANA MENÜ ================'))
+            print(tr('  [1] Sistem\n  [2] Güç\n  [3] Dosya\n  [4] Yedek\n  [5] Araçlar\n  [7] Anlık Görüntü\n  [8] Dil / Language'))
+            print(tr("  [6] ZeroVM'i Tamamen Kaldır\n  [0] Çıkış"))
+            action = input(tr('\nSeçiminiz: ')).strip()
+            if action in menus:
+                menus[action]()
+            elif action == "6":
+                full_uninstall(total_cpu, total_ram)
+                break
+            elif action == "0":
+                break
+            else:
+                print(tr('Geçersiz seçim.'))
+    except (KeyboardInterrupt, EOFError):
+        print(tr('\n[!] İşlem kullanıcı tarafından iptal edildi.'))
+    except Exception as e:
+        print(f"\n[!] Beklenmeyen hata: {e}")
+    finally:
+        pause_and_exit(0)
+
+
+def ask_connection(item, cfg):
+    if is_ios_vm(item):
+        print(tr('\n--- Bağlantı Yöntemi Seçin ---'))
+        print("  [1] Normal (Vulkan / OpenGL)")
+        print("  [2] Safe Mode (vphone -Safe)")
+        return input(tr('Seçiminiz [Varsayılan: 1]: ')).strip() or "1"
+    print(tr('\n--- Bağlantı Yöntemi Seçin ---'))
+    if item["family"] == "windows":
+        print(tr('  [1] Web Tarayıcısı (noVNC - Tüm Windows Sürümleri)'))
+        print(tr('  [2] Uzak Masaüstü (RDP - Windows 10/11 Tam Ekran & Sesli)'))
+    else:
+        print(tr('  [1] Web Tarayıcısı (noVNC - Tarayıcıda {})').format(item['name']))
+        print(tr('  [2] Yerel VNC İstemcisi (Port {} - Tam Ekran)').format(cfg.get('vnc_port', DEFAULT_VNC_PORT)))
+    return input(tr('Seçiminiz [Varsayılan: 1]: ')).strip() or "1"
+
+
+if __name__ == "__main__":
+    main()
