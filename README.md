@@ -4,11 +4,11 @@
 
 **One tool to install, run and manage macOS, Windows, Linux, BSD, Android and iOS virtual machines.**
 
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](#legal-notes)
-[![Python](https://img.shields.io/badge/python-3.8%2B-3776AB?logo=python&logoColor=white)](#requirements)
-[![Hosts](https://img.shields.io/badge/hosts-Linux%20%7C%20Windows%20%7C%20macOS-success)](#requirements)
-[![Guests](https://img.shields.io/badge/guests-45%20systems-orange)](#supported-systems)
-[![Dependencies](https://img.shields.io/badge/third--party%20packages-none-lightgrey)](#features)
+[](#legal-notes)
+[](#requirements)
+[](#requirements)
+[](#supported-systems)
+[](#features)
 
 **Languages:** English (this page) · [Türkçe](#türkçe)
 
@@ -16,7 +16,7 @@
 
 ZeroVM is a thin management layer on top of [QEMU](https://www.qemu.org/). It sets up Docker / WSL2 / Homebrew for you, downloads the right image, picks free ports, creates disks and opens the machine's screen in your browser, so you never have to write a `docker run` or `qemu-system-*` command yourself.
 
-It ships as **two files** that share the same data folder:
+It ships as **three files** (`zerovm_core.py`, `zerovm.py`, `zerovm_gui.py`) that share the same data folder:
 
 | Front end | Start it with | Best for |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ It ships as **two files** that share the same data folder:
 
 **Systems**
 
-- 🧩 **One-click installs of 45 operating systems** (macOS, Windows, Linux, BSD, Android, iOS), plus any `.iso`, `.qcow2` or `.img` you can link to.
+- 🧩 **One-click installs of 59 operating systems** (macOS, Windows, Linux, BSD, Android, iOS — both x86-64 and ARM64), plus any `.iso`, `.qcow2` or `.img` you can link to.
 - 🍎 **Native macOS on Intel Macs**: installed macOS guests run directly under QEMU with Hypervisor.framework (`-accel hvf`) and a local noVNC/websockify server. If HVF/QEMU is missing, the disk is not installed yet or the native start fails, ZeroVM falls back to the Docker image.
 - 🤖 **Android with real KVM acceleration** on Windows through WSL2 (`/dev/kvm` + QEMU + noVNC), with validated ISO downloads and mirrors.
 - 📱 **iOS / iPadOS** in a native GPU window through [`vphone-windows`](https://github.com/atomsprout/vphone-windows), [`vphone-linux`](https://github.com/YahiaAngelo/vphone-linux) and [`qemu-ios`](https://github.com/mada-02/iOS-Emulator), including a *Safe Mode*.
@@ -88,9 +88,9 @@ It ships as **two files** that share the same data folder:
 | Family | Versions |
 | --- | --- |
 | **macOS** | Sequoia (15), Sonoma (14), Ventura (13), Monterey (12), Big Sur (11) |
-| **Windows** | Windows 11 Pro, Windows 10 Pro, Windows 10 LTSC, Windows 8.1 Pro, Windows 7 Ultimate |
-| **Linux** (23) | Ubuntu Desktop, Ubuntu Server, Kubuntu, Xubuntu, Linux Mint, Zorin OS, Debian, Fedora, Arch Linux, CachyOS, Manjaro, Gentoo, NixOS, Kali Linux, Tails, openSUSE, MX Linux, AlmaLinux, Rocky Linux, CentOS, Slackware, Alpine Linux, ZimaOS |
-| **BSD** | FreeBSD 15.1, OpenBSD 8.0, NetBSD 11.1 (official AMD64 ISOs) |
+| **Windows** | Windows 11 Pro (x86-64 & ARM64), Windows 10 Pro (ARM64), Windows 10 Pro, Windows 10 LTSC, Windows 8.1 Pro, Windows 7 Ultimate |
+| **Linux** (23 x86-64 + 10 ARM64) | Ubuntu Desktop/Server, Kubuntu, Xubuntu, Linux Mint, Zorin OS, Debian, Fedora, Arch Linux, CachyOS, Manjaro, Gentoo, NixOS, Kali Linux, Tails, openSUSE, MX Linux, AlmaLinux, Rocky Linux, CentOS, Slackware, Alpine Linux, ZimaOS (ARM64 via `qemux/qemu-arm`) |
+| **BSD** | FreeBSD 15.1 (x86_64 & ARM64), OpenBSD 8.0 (x86_64 & ARM64), NetBSD 11.1 (x86_64) |
 | **Android** | Bliss OS 16 (Android 13), Bliss OS 15 (Android 12L), Bliss OS 14 (Android 11), Android-x86 9.0 (Pie), Android-x86 8.1 (Oreo) |
 | **iOS** | iOS 27 (iPhone 16 · `vphone`), iOS 27.1 (iPhone Duo · `vphone`), iPadOS 27 (iPad mini · `vphone`), iPhone OS / iOS 1–7 (`qemu-ios`) |
 | **Custom** | Any direct `.iso`, `.qcow2` or `.img` download link |
@@ -104,20 +104,20 @@ Some systems print a login hint when started, for example Arch Linux (`arch` / `
 | Guest | Backend | Screen | Docker needed? |
 | --- | --- | --- | --- |
 | macOS | Intel Mac host with an installed disk: native QEMU + HVF. Otherwise [`dockurr/macos`](https://github.com/dockur/macos) | noVNC / VNC | Only for the first install and fallbacks |
-| Windows | [`dockurr/windows`](https://github.com/dockur/windows) | noVNC, RDP | Yes |
-| Linux, BSD, Custom | [`qemux/qemu`](https://github.com/qemus/qemu) | noVNC / VNC | Yes |
+| Windows | [`dockurr/windows`](https://github.com/dockur/windows) (x86-64), `dockurr/windows-arm` (ARM64) | noVNC, RDP | Yes |
+| Linux, BSD, Custom | [`qemux/qemu`](https://github.com/qemus/qemu) (x86-64), `qemux/qemu-arm` (ARM64) | noVNC / VNC | Yes |
 | Android | Windows host with WSL2 KVM: QEMU inside WSL2 + websockify/noVNC. Other hosts: `qemux/qemu` | noVNC / VNC | No on Windows with WSL2 KVM, otherwise yes |
-| iOS | `vphone-windows` (Windows), `vphone-linux` (Linux/other), `qemu-ios` | Native window (Vulkan / OpenGL) | No |
+| iOS | `vphone-windows` (Windows), `vphone-linux` (Linux/other), `qemu-ios` | Native window (Vulkan / OpenGL) | No  |
 
 ```mermaid
 flowchart LR
-    GUI["zerovm_gui.py<br/>web interface"] --> CORE
-    CLI["zerovm.py<br/>terminal menu"] --> CORE
-    CORE{{"ZeroVM core<br/>ports · disks · config · snapshots"}}
-    CORE --> D["Docker<br/>dockurr/macos · dockurr/windows · qemux/qemu"]
-    CORE --> N["Native QEMU + HVF<br/>Intel macOS"]
-    CORE --> W["WSL2 KVM + QEMU<br/>Android on Windows"]
-    CORE --> I["vphone / qemu-ios<br/>iOS and iPadOS"]
+    GUI["zerovm_gui.pyweb interface"] --> CORE
+    CLI["zerovm.pyterminal menu"] --> CORE
+    CORE{{"ZeroVM coreports · disks · config · snapshots"}}
+    CORE --> D["Dockerdockurr/macos · dockurr/windows(-arm) · qemux/qemu(-arm)"]
+    CORE --> N["Native QEMU + HVFIntel macOS"]
+    CORE --> W["WSL2 KVM + QEMUAndroid on Windows"]
+    CORE --> I["vphone / qemu-iosiOS and iPadOS"]
 ```
 
 ## Requirements
@@ -131,7 +131,7 @@ flowchart LR
 | macOS host | macOS guest | Other guests |
 | --- | --- | --- |
 | Intel | Native QEMU + HVF with an installed disk; Docker for the first install and any fallback | Docker |
-| Apple Silicon | Docker/TCG (the catalog is x86-64) | Docker |
+| Apple Silicon | Docker/TCG | Docker (`qemux/qemu-arm` for ARM64, `qemux/qemu` for x86-64) |
 
 **Software**
 
@@ -156,7 +156,7 @@ flowchart LR
 
 ## Quick start
 
-1. Download `zerovm.py` and `zerovm_gui.py` into the same folder.
+1. Download `zerovm_core.py`, `zerovm.py` and `zerovm_gui.py` into the same folder.
 2. Start the interface you prefer.
 
 **Web interface**
@@ -244,6 +244,8 @@ docker run -d --name zerovm-<id> \
 - All published ports are bound to `127.0.0.1` only, so nothing is exposed to your network.
 - Starting a system that is already running just reconnects to it; ZeroVM never force-removes a running container.
 - ZeroVM waits until the web console actually answers over HTTP before opening your browser, instead of only checking that the port is open.
+- **Resumable & verified downloads**: ISO and tool downloads preserve `.part` files and resume via HTTP `Range` (`curl -C -`), verifying total size, HTML redirects, and format signatures (`CD001` ISO9660, ZIP CRC, `MZ` EXE). Direct `.iso` URLs (BSD / Custom) are downloaded on the host as `boot.iso`, and stopped Docker containers with matching settings are resumed with `docker start` instead of being recreated.
+- **Docker Desktop recovery**: on Windows, hung Docker Desktop processes after quitting are detected and restarted cleanly, and the Windows autostart registry entry opens with `KEY_QUERY_VALUE | KEY_SET_VALUE` to avoid `WinError 5`.
 - Linux hosts use `sudo docker` automatically when your user is not in the `docker` group.
 - On Windows, KVM is checked inside WSL2; if it is missing you are told and can continue in slow mode.
 
@@ -337,6 +339,7 @@ When you create a system ZeroVM picks ports that no other installed system uses 
 
 **Connection modes**
 
+- **Network access prompt (Localhost vs LAN)**: every time you start a VM, ZeroVM asks whether to bind ports to **Localhost only (`127.0.0.1`)** or **Open on Local Network (`0.0.0.0`)** so anyone connected to the same router can reach it at `http://<your-lan-ip>:<port>`. In LAN mode, ZeroVM automatically opens the required firewall ports (`netsh advfirewall` with UAC on Windows, `ufw` / `firewall-cmd` on Linux, `socketfilterfw` on macOS) and cleans up Windows rules when switching back to Localhost or deleting the VM.
 - **Web browser (noVNC)**: works for every system except iOS. To hear sound in a Linux, BSD or macOS guest, open noVNC's *Settings → Advanced → Audio* in the browser tab.
 - **Windows RDP**: the Windows images create the user `Docker` (password `admin`). ZeroVM opens `mstsc` on Windows, `xfreerdp` / `remmina` on Linux, or Windows App on macOS, with sound and clipboard. If the RDP service is not ready within about 25 seconds, it falls back to the browser.
 - **Local VNC** (non-Windows guests): opens `remmina` or `vncviewer` when installed, otherwise falls back to the browser.
@@ -440,7 +443,7 @@ Setting rules: RAM and CPU cannot exceed what your computer has; disks can only 
 
 ## Limitations
 
-- Host support is Linux, Windows and macOS. macOS, Windows, Linux, BSD and Android guests run on x86-64 only; there is no ARM guest support.
+- Host support is Linux, Windows and macOS (both x86-64 and ARM64). ARM64 guests are supported for Windows 11, Linux (10 distros), FreeBSD, OpenBSD and Custom ISOs (`qemux/qemu-arm` / `dockurr/windows-arm`). Cross-architecture emulation (ARM64 on x86-64 or x86-64 on ARM64) automatically disables KVM and uses TCG, which is slower than native KVM. `dockurr/windows-arm` requires an ARM64 host or Docker binfmt/QEMU emulation on x86-64.
 - Native macOS needs HVF, QEMU and an installed disk (larger than 512 MB) and is used only for macOS guests on Intel Macs. Everything else, including the installation phase and Apple Silicon, uses Docker. Dockerized macOS guests cannot pass `/dev/kvm`, so they run in TCG and are slow.
 - Real KVM-accelerated Android needs Windows with a WSL2 distro that exposes `/dev/kvm`.
 - iOS machines run in a native window, depend on third-party emulators and are experimental. They have no shared folder.
@@ -454,12 +457,14 @@ Setting rules: RAM and CPU cannot exceed what your computer has; disks can only 
 ## Project structure and development
 
 ```
-zerovm.py       terminal interface and all shared logic
-zerovm_gui.py   web interface (a self-contained copy of the same logic plus a
-                small HTTP server and the single-page UI embedded as PAGE)
+zerovm_core.py  shared core logic (catalog, ports, disks, configs, snapshots,
+                backups, QEMU/Docker/WSL2/HVF/iOS launchers, translations)
+zerovm.py       terminal interface (imports zerovm_core)
+zerovm_gui.py   web interface: HTTP server and single-page UI embedded as PAGE
+                (imports zerovm_core)
 ```
 
-`zerovm_gui.py` is deliberately standalone so it can be run from a single file; the two files therefore contain the same core functions (catalog, ports, snapshots, launchers, ...). **Keep them in sync** when you change shared behaviour, for example when adding a system to `OS_CATALOG` or a field to `QEMU_HW_FIELDS`.
+Shared behaviour (such as `OS_CATALOG`, `QEMU_HW_FIELDS`, or launchers) lives in a single place in `zerovm_core.py`, while `zerovm.py` and `zerovm_gui.py` depend on it.
 
 **Web server API** (all requests need the token via the `X-Token` header or the `token` query parameter)
 
@@ -494,7 +499,7 @@ ZeroVM is only a management tool. It does not contain, distribute or license any
 - **Android and iOS**: Android images come from the Bliss OS and Android-x86 projects. iOS machines rely on third-party emulator projects (`vphone-windows`, `vphone-linux`, `qemu-ios`) that have their own licenses; you are responsible for complying with Apple's terms for any iOS software you use.
 - **Linux and BSD** distributions are downloaded from their official sources under their own licenses.
 - OS and distribution names and logos belong to their respective owners. Logos are not bundled with ZeroVM; they are downloaded on your request from public icon sets, or supplied by you, and are used only to label your own virtual machines.
-- The Docker images used (`dockurr/macos`, `dockurr/windows`, `qemux/qemu`) are third-party projects with their own licenses and terms.
+- The Docker images used (`dockurr/macos`, `dockurr/windows`, `dockurr/windows-arm`, `qemux/qemu`, `qemux/qemu-arm`) are third-party projects with their own licenses and terms.
 
 **License**: GPL-3.0
 
@@ -514,7 +519,7 @@ ZeroVM is only a management tool. It does not contain, distribute or license any
 
 ZeroVM, [QEMU](https://www.qemu.org/) üzerine kurulu ince bir yönetim katmanıdır. Docker / WSL2 / Homebrew kurulumunu yapar, doğru imajı indirir, boş portları seçer, diskleri oluşturur ve makinenin ekranını tarayıcınızda açar; yani tek bir `docker run` ya da `qemu-system-*` komutu yazmanız gerekmez.
 
-Aynı veri klasörünü paylaşan **iki dosyadan** oluşur:
+Aynı veri klasörünü paylaşan **üç dosyadan** (`zerovm_core.py`, `zerovm.py`, `zerovm_gui.py`) oluşur:
 
 | Arayüz | Başlatma | En uygun olduğu durum |
 | --- | --- | --- |
@@ -553,7 +558,7 @@ Aynı veri klasörünü paylaşan **iki dosyadan** oluşur:
 
 **Sistemler**
 
-- 🧩 **45 işletim sisteminin tek tıkla kurulumu** (macOS, Windows, Linux, BSD, Android, iOS); ayrıca bağlantısını verebildiğiniz her `.iso`, `.qcow2` veya `.img`.
+- 🧩 **59 işletim sisteminin tek tıkla kurulumu** (macOS, Windows, Linux, BSD, Android, iOS — x86-64 ve ARM64); ayrıca bağlantısını verebildiğiniz her `.iso`, `.qcow2` veya `.img`.
 - 🍎 **Intel Mac'te yerel macOS**: kurulu macOS makineleri Hypervisor.framework ile (`-accel hvf`) doğrudan QEMU üzerinde ve yerel noVNC/websockify ile çalışır. HVF/QEMU yoksa, disk henüz kurulu değilse ya da yerel başlatma başarısız olursa ZeroVM Docker imajına düşer.
 - 🤖 **Gerçek KVM hızlandırmalı Android**: Windows'ta WSL2 üzerinden (`/dev/kvm` + QEMU + noVNC); ISO indirmeleri doğrulanır ve yedek bağlantılar denenir.
 - 📱 **iOS / iPadOS**: yerel GPU penceresinde [`vphone-windows`](https://github.com/atomsprout/vphone-windows), [`vphone-linux`](https://github.com/YahiaAngelo/vphone-linux) ve [`qemu-ios`](https://github.com/mada-02/iOS-Emulator) ile; *Güvenli Mod* dahil.
@@ -582,9 +587,9 @@ Aynı veri klasörünü paylaşan **iki dosyadan** oluşur:
 | Aile | Sürümler |
 | --- | --- |
 | **macOS** | Sequoia (15), Sonoma (14), Ventura (13), Monterey (12), Big Sur (11) |
-| **Windows** | Windows 11 Pro, Windows 10 Pro, Windows 10 LTSC, Windows 8.1 Pro, Windows 7 Ultimate |
-| **Linux** (23) | Ubuntu Desktop, Ubuntu Server, Kubuntu, Xubuntu, Linux Mint, Zorin OS, Debian, Fedora, Arch Linux, CachyOS, Manjaro, Gentoo, NixOS, Kali Linux, Tails, openSUSE, MX Linux, AlmaLinux, Rocky Linux, CentOS, Slackware, Alpine Linux, ZimaOS |
-| **BSD** | FreeBSD 15.1, OpenBSD 8.0, NetBSD 11.1 (resmi AMD64 ISO'ları) |
+| **Windows** | Windows 11 Pro (x86-64 ve ARM64), Windows 10 Pro (ARM64), Windows 10 Pro, Windows 10 LTSC, Windows 8.1 Pro, Windows 7 Ultimate |
+| **Linux** (23 x86-64 + 10 ARM64) | Ubuntu Desktop/Server, Kubuntu, Xubuntu, Linux Mint, Zorin OS, Debian, Fedora, Arch Linux, CachyOS, Manjaro, Gentoo, NixOS, Kali Linux, Tails, openSUSE, MX Linux, AlmaLinux, Rocky Linux, CentOS, Slackware, Alpine Linux, ZimaOS (`qemux/qemu-arm` ile ARM64) |
+| **BSD** | FreeBSD 15.1 (x86_64 ve ARM64), OpenBSD 8.0 (x86_64 ve ARM64), NetBSD 11.1 (x86_64) |
 | **Android** | Bliss OS 16 (Android 13), Bliss OS 15 (Android 12L), Bliss OS 14 (Android 11), Android-x86 9.0 (Pie), Android-x86 8.1 (Oreo) |
 | **iOS** | iOS 27 (iPhone 16 · `vphone`), iOS 27.1 (iPhone Duo · `vphone`), iPadOS 27 (iPad mini · `vphone`), iPhone OS / iOS 1–7 (`qemu-ios`) |
 | **Özel** | Doğrudan indirilebilen herhangi bir `.iso`, `.qcow2` veya `.img` bağlantısı |
@@ -598,20 +603,20 @@ Bazı sistemler başlatılırken giriş ipucu yazdırır; örneğin Arch Linux (
 | Sistem | Altyapı | Ekran | Docker gerekir mi? |
 | --- | --- | --- | --- |
 | macOS | Kurulu diski olan Intel Mac ana sistemde yerel QEMU + HVF. Aksi halde [`dockurr/macos`](https://github.com/dockur/macos) | noVNC / VNC | Yalnızca ilk kurulum ve düşme durumlarında |
-| Windows | [`dockurr/windows`](https://github.com/dockur/windows) | noVNC, RDP | Evet |
-| Linux, BSD, Özel | [`qemux/qemu`](https://github.com/qemus/qemu) | noVNC / VNC | Evet |
+| Windows | [`dockurr/windows`](https://github.com/dockur/windows) (x86-64), `dockurr/windows-arm` (ARM64) | noVNC, RDP | Evet |
+| Linux, BSD, Özel | [`qemux/qemu`](https://github.com/qemus/qemu) (x86-64), `qemux/qemu-arm` (ARM64) | noVNC / VNC | Evet |
 | Android | WSL2 KVM'li Windows'ta WSL2 içinde QEMU + websockify/noVNC. Diğer ana sistemlerde `qemux/qemu` | noVNC / VNC | WSL2 KVM'li Windows'ta hayır, diğerlerinde evet |
 | iOS | `vphone-windows` (Windows), `vphone-linux` (Linux/diğer), `qemu-ios` | Yerel pencere (Vulkan / OpenGL) | Hayır |
 
 ```mermaid
 flowchart LR
-    GUI["zerovm_gui.py<br/>web arayüzü"] --> CORE
-    CLI["zerovm.py<br/>terminal menüsü"] --> CORE
-    CORE{{"ZeroVM çekirdeği<br/>portlar · diskler · ayarlar · anlık görüntüler"}}
-    CORE --> D["Docker<br/>dockurr/macos · dockurr/windows · qemux/qemu"]
-    CORE --> N["Yerel QEMU + HVF<br/>Intel macOS"]
-    CORE --> W["WSL2 KVM + QEMU<br/>Windows'ta Android"]
-    CORE --> I["vphone / qemu-ios<br/>iOS ve iPadOS"]
+    GUI["zerovm_gui.pyweb arayüzü"] --> CORE
+    CLI["zerovm.pyterminal menüsü"] --> CORE
+    CORE{{"ZeroVM çekirdeğiportlar · diskler · ayarlar · anlık görüntüler"}}
+    CORE --> D["Dockerdockurr/macos · dockurr/windows(-arm) · qemux/qemu(-arm)"]
+    CORE --> N["Yerel QEMU + HVFIntel macOS"]
+    CORE --> W["WSL2 KVM + QEMUWindows'ta Android"]
+    CORE --> I["vphone / qemu-iosiOS ve iPadOS"]
 ```
 
 ## Gereksinimler
@@ -625,7 +630,7 @@ flowchart LR
 | macOS ana sistem | macOS makinesi | Diğer sistemler |
 | --- | --- | --- |
 | Intel | Kurulu disk varsa yerel QEMU + HVF; ilk kurulum ve düşürme durumunda Docker | Docker |
-| Apple Silicon | Docker/TCG (katalog x86-64'tür) | Docker |
+| Apple Silicon | Docker/TCG | Docker (ARM64 için `qemux/qemu-arm`, x86-64 için `qemux/qemu`) |
 
 **Yazılım**
 
@@ -738,6 +743,8 @@ docker run -d --name zerovm-<kimlik> \
 - Yayınlanan tüm portlar yalnızca `127.0.0.1`'e bağlanır; ağınıza hiçbir şey açılmaz.
 - Zaten çalışan bir sistemi başlatmak yalnızca ona yeniden bağlanır; ZeroVM çalışan bir konteyneri asla zorla silmez.
 - ZeroVM, tarayıcıyı açmadan önce yalnızca portun açık olmasına değil, web konsolunun HTTP üzerinden gerçekten yanıt vermesine bakar.
+- **Kaldığı yerden devam eden ve doğrulamalı indirmeler**: ISO ve araç indirmeleri `.part` dosyalarını korur, HTTP `Range` (`curl -C -`) ile kaldığı bayttan devam eder ve sonunda toplam boyut, HTML yönlendirmesi ve dosya imzasını (`CD001` ISO9660, ZIP CRC, `MZ` EXE) doğrular. BSD ve Özel `.iso` bağlantıları ana sistemde `boot.iso` olarak indirilir; ayarları değişmemiş durmuş Docker konteynerleri silinmek yerine `docker start` ile devam ettirilir.
+- **Docker Desktop kurtarma**: Windows'ta Docker Desktop kapatıldıktan sonra arka planda asılı kalırsa süreçler temizlenip otomatik yeniden başlatılır ve Windows otomatik başlatma kayıt defteri anahtarı `WinError 5` hatasını önlemek için `KEY_QUERY_VALUE | KEY_SET_VALUE` izniyle açılır.
 - Kullanıcınız `docker` grubunda değilse Linux'ta otomatik olarak `sudo docker` kullanılır.
 - Windows'ta KVM, WSL2 içinde denetlenir; yoksa size söylenir ve yavaş modda devam edebilirsiniz.
 
@@ -831,6 +838,7 @@ Sistem oluştururken ZeroVM, kurulu diğer sistemlerin kullanmadığı ve bilgis
 
 **Bağlantı yöntemleri**
 
+- **Ağ erişimi seçimi (Localhost ve Yerel Ağ / LAN)**: her VM başlatılışında portların yalnızca **Localhost (`127.0.0.1`)** üzerinde mi yoksa **Yerel Ağda (`0.0.0.0`)** mı açılacağı sorulur; LAN modunda aynı modeme bağlı herkes `http://<yerel-ip>:<port>` üzerinden erişebilir. ZeroVM, LAN modunda gerekli güvenlik duvarı portlarını otomatik açar (Windows'ta UAC ile `netsh advfirewall`, Linux'ta `ufw` / `firewall-cmd`, macOS'ta `socketfilterfw`) ve Localhost'a dönüldüğünde veya VM silindiğinde Windows kuralını temizler.
 - **Web tarayıcısı (noVNC)**: iOS dışındaki tüm sistemlerde çalışır. Linux, BSD veya macOS sistemlerinde ses için tarayıcı sekmesinde noVNC'nin *Settings → Advanced → Audio* seçeneğini açın.
 - **Windows RDP**: Windows imajları `Docker` kullanıcısını (parola `admin`) oluşturur. ZeroVM Windows'ta `mstsc`, Linux'ta `xfreerdp` / `remmina`, macOS'ta Windows App programını ses ve pano ile açar. RDP servisi yaklaşık 25 saniye içinde hazır olmazsa tarayıcıya dönülür.
 - **Yerel VNC** (Windows dışı sistemler): kuruluysa `remmina` veya `vncviewer` açılır, değilse tarayıcıya dönülür.
@@ -934,7 +942,7 @@ Ayar kuralları: RAM ve CPU bilgisayarınızdakini aşamaz; diskler yalnızca b�
 
 ## Sınırlamalar
 
-- Ana sistem olarak Linux, Windows ve macOS desteklenir. macOS, Windows, Linux, BSD ve Android sanal sistemleri yalnızca x86-64'te çalışır; ARM konuk desteği yoktur.
+- Ana sistem olarak Linux, Windows ve macOS (hem x86-64 hem ARM64) desteklenir. Windows 11, Linux (10 dağıtım), FreeBSD, OpenBSD ve Özel ISO'lar için ARM64 konuk desteği vardır (`qemux/qemu-arm` / `dockurr/windows-arm`). Çapraz mimari emülasyonunda (x86-64 üzerinde ARM64 veya ARM64 üzerinde x86-64) KVM otomatik devre dışı bırakılır ve TCG kullanılır (yerel KVM'e göre yavaştır). `dockurr/windows-arm`, ARM64 ana sistem ya da x86-64 üzerinde Docker binfmt/QEMU emülasyonu gerektirir.
 - Yerel macOS için HVF, QEMU ve kurulu bir disk (512 MB'tan büyük) gerekir ve yalnızca Intel Mac'lerdeki macOS makineleri için kullanılır. Kurulum aşaması ve Apple Silicon dahil geri kalan her şey Docker kullanır. Docker konteynerleri `/dev/kvm` geçiremediğinden Docker ile çalışan macOS makineleri TCG ile yavaş çalışır.
 - KVM hızlandırmalı gerçek Android için `/dev/kvm` sunan bir WSL2 dağıtımına sahip Windows gerekir.
 - iOS makineleri yerel pencerede çalışır, üçüncü taraf emülatörlere bağlıdır ve deneyseldir. Paylaşımlı klasörleri yoktur.
@@ -948,12 +956,14 @@ Ayar kuralları: RAM ve CPU bilgisayarınızdakini aşamaz; diskler yalnızca b�
 ## Proje yapısı ve geliştirme
 
 ```
-zerovm.py       terminal arayüzü ve ortak mantığın tamamı
-zerovm_gui.py   web arayüzü (aynı mantığın bağımsız bir kopyası, küçük bir HTTP
-                sunucusu ve PAGE olarak gömülü tek sayfalık arayüz)
+zerovm_core.py  ortak çekirdek mantık (katalog, portlar, diskler, ayarlar,
+                anlık görüntüler, yedekler, QEMU/Docker/WSL2/HVF/iOS başlatıcıları)
+zerovm.py       terminal arayüzü (zerovm_core modülüne bağımlı)
+zerovm_gui.py   web arayüzü: HTTP sunucusu ve PAGE olarak gömülü tek sayfalık UI
+                (zerovm_core modülüne bağımlı)
 ```
 
-`zerovm_gui.py` tek dosyadan çalışabilsin diye bilerek bağımsızdır; bu yüzden iki dosyada aynı çekirdek fonksiyonlar bulunur (katalog, portlar, anlık görüntüler, başlatıcılar, ...). Ortak bir davranışı değiştirdiğinizde, örneğin `OS_CATALOG`'a bir sistem ya da `QEMU_HW_FIELDS`'e bir alan eklediğinizde, **ikisini de güncelleyin**.
+Ortak davranışlar (`OS_CATALOG`, `QEMU_HW_FIELDS`, başlatıcılar vb.) tek yerde `zerovm_core.py` içinde tutulur; `zerovm.py` ve `zerovm_gui.py` bu modüle bağımlıdır.
 
 **Web sunucusu API'si** (tüm isteklerde anahtar, `X-Token` başlığıyla ya da `token` sorgu parametresiyle gönderilmelidir)
 
@@ -988,7 +998,7 @@ ZeroVM yalnızca bir yönetim aracıdır. Hiçbir işletim sistemini içermez, d
 - **Android ve iOS**: Android imajları Bliss OS ve Android-x86 projelerinden gelir. iOS makineleri kendi lisansları olan üçüncü taraf emülatör projelerine (`vphone-windows`, `vphone-linux`, `qemu-ios`) dayanır; kullandığınız iOS yazılımları için Apple'ın koşullarına uymaktan siz sorumlusunuz.
 - **Linux ve BSD** dağıtımları, kendi lisansları altında resmi kaynaklarından indirilir.
 - İşletim sistemi ve dağıtım adları ile logoları ilgili sahiplerine aittir. Logolar ZeroVM ile birlikte gelmez; isteğiniz üzerine herkese açık simge setlerinden indirilir ya da sizin tarafınızdan sağlanır ve yalnızca kendi sanal makinelerinizi etiketlemek için kullanılır.
-- Kullanılan Docker imajları (`dockurr/macos`, `dockurr/windows`, `qemux/qemu`) kendi lisansları ve koşulları olan üçüncü taraf projelerdir.
+- Kullanılan Docker imajları (`dockurr/macos`, `dockurr/windows`, `dockurr/windows-arm`, `qemux/qemu`, `qemux/qemu-arm`) kendi lisansları ve koşulları olan üçüncü taraf projelerdir.
 
 **Lisans**: GPL-3.0
 
