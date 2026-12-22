@@ -5,6 +5,7 @@ import http.client
 import hashlib
 import json
 import os
+import pathlib
 import platform
 import re
 import shutil
@@ -30,11 +31,11 @@ OS_CATALOG = {
     "m5": {"family": "macos", "name": "macOS Big Sur (11)", "version": "11", "image": "dockurr/macos:latest", "default_disk": 64},
     "m6": {"family": "macos", "name": "macOS Tahoe (26)", "version": "26", "image": "dockurr/macos:latest", "default_disk": 64, "hint": "Deneysel: sanal makinede çok yavaş çalışabilir"},
     "m7": {"family": "macos", "name": "macOS Catalina (10.15)", "version": "catalina", "image": "sickcodes/docker-osx:latest", "default_disk": 64,
-           "engine": "docker-osx", "hint": "Deneysel: web konsolu yok, VNC istemcisiyle bağlanın (parolasız, yalnızca localhost)"},
+           "engine": "docker-osx", "hint": "Deneysel: parolasız, yalnızca localhost"},
     "m8": {"family": "macos", "name": "macOS Mojave (10.14)", "version": "mojave", "image": "sickcodes/docker-osx:latest", "default_disk": 64,
-           "engine": "docker-osx", "hint": "Deneysel: web konsolu yok, VNC istemcisiyle bağlanın (parolasız, yalnızca localhost)"},
+           "engine": "docker-osx", "hint": "Deneysel: parolasız, yalnızca localhost"},
     "m9": {"family": "macos", "name": "macOS High Sierra (10.13)", "version": "high-sierra", "image": "sickcodes/docker-osx:latest", "default_disk": 64,
-           "engine": "docker-osx", "hint": "Deneysel: web konsolu yok, VNC istemcisiyle bağlanın (parolasız, yalnızca localhost)"},
+           "engine": "docker-osx", "hint": "Deneysel: parolasız, yalnızca localhost"},
     # Windows Sürümleri
     "w1": {"family": "windows", "name": "Windows 11 Pro", "version": "11", "image": "dockurr/windows:latest", "default_disk": 64},
     "w2": {"family": "windows", "name": "Windows 10 Pro", "version": "10", "image": "dockurr/windows:latest", "default_disk": 64},
@@ -435,6 +436,11 @@ def tr(text):
 
 # İngilizce çeviriler: anahtar, koddaki Türkçe metindir.
 EN = {
+    '[+] Yerel ağdan erişim: http://{}:{} (parolasız!)': '[+] Access from the local network: http://{}:{} (no password!)',
+    '[!] Bu konteyner web ekranı olmadan oluşturulmuş. Silmek için: docker rm -f {} (içindeki disk de silinir)': '[!] This container was created without a web screen. To remove it: docker rm -f {} (its disk is deleted too)',
+    'Ekrana bağlanılıyor... İlk açılış birkaç dakika sürebilir.': 'Connecting to the screen... The first boot can take a few minutes.',
+    '[+] Web ekranı: {}': '[+] Web screen: {}',
+    '[i] Bu sistemin web ekranı yok. Bir VNC istemcisi (ör. TigerVNC) kurup 127.0.0.1:{} adresine bağlanın.': '[i] This system has no web screen. Install a VNC client (e.g. TigerVNC) and connect to 127.0.0.1:{}.',
     '[i] Sistem zaten çalışıyor. Açık terminal penceresine bakın.': '[i] The system is already running. Check the open terminal window.',
     '[!] qemu-system-arm bulunamadı. Linux: sudo apt install qemu-system-arm qemu-utils | Windows: qemu.org/download': '[!] qemu-system-arm not found. Linux: sudo apt install qemu-system-arm qemu-utils | Windows: qemu.org/download',
     '[!] 32-bit ARM UEFI bulunamadı. Linux: sudo apt install qemu-efi-arm': '[!] 32-bit ARM UEFI not found. Linux: sudo apt install qemu-efi-arm',
@@ -449,7 +455,7 @@ EN = {
     '[i] İlk açılışta kurtarma dosyaları indirilir; ekran birkaç dakika sonra gelebilir (docker logs {}).': '[i] Recovery files are downloaded on first boot; the screen may take a few minutes (docker logs {}).',
     '[!] Bu sistemin diski Docker konteynerinin içinde; anlık görüntü, klon ve yedek desteklenmiyor.': "[!] This system's disk is inside the Docker container; snapshots, clones and backups are not supported.",
     'Deneysel: sanal makinede çok yavaş çalışabilir': 'Experimental: may be very slow in a virtual machine',
-    'Deneysel: web konsolu yok, VNC istemcisiyle bağlanın (parolasız, yalnızca localhost)': 'Experimental: no web console, connect with a VNC client (no password, localhost only)',
+    'Deneysel: parolasız, yalnızca localhost': 'Experimental: no password, localhost only',
     '[+] Tamam.': '[+] Done.',
     '\n--- Bağlantı Yöntemi Seçin ---': '\n--- Select Connection Method ---',
     '\n--- Başlatılacak Kurulu Sistemi Seçin ---': '\n--- Select the Installed System to Start ---',
@@ -1436,7 +1442,8 @@ def open_local_vnc(vnc_port, os_name):
         elif shutil.which("vncviewer"):
             subprocess.Popen(["vncviewer", f"127.0.0.1:{vnc_port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return True
-    print(tr('[i] Yerel VNC istemcisi bulunamadı. Otomatik Web Tarayıcısına geçiliyor...'))
+    if os.name != "nt":
+        print(tr('[i] Yerel VNC istemcisi bulunamadı. Otomatik Web Tarayıcısına geçiliyor...'))
     return False
 
 
@@ -2170,6 +2177,8 @@ def power_action(docker, vm, action):
     """action: stop, kill, pause, unpause"""
     messages = {"stop": tr('güvenli şekilde kapatılıyor (2 dakikaya kadar sürebilir)'), "kill": tr('zorla kapatılıyor'),
                 "pause": tr('duraklatılıyor'), "unpause": tr('devam ettiriliyor')}
+    if action in ("stop", "kill") and vm.get("engine") == "docker-osx":
+        remove_docker_osx_proxy(docker, get_container_name(vm))
     if is_arm32(vm):
         pid = _arm32_pid(vm)
         if action in ("pause", "unpause") or not pid:
@@ -2473,6 +2482,12 @@ def vm_info(docker, vm):
 def open_web(docker, vm):
     if is_arm32(vm):
         print(tr('[i] 32-bit ARM sistemi terminal penceresinde çalışır, tarayıcı ekranı yoktur.'))
+        return
+    if vm.get("engine") == "docker-osx":
+        if container_state(docker, get_container_name(vm)) != "running":
+            print(tr('[!] Sistem çalışmıyor. Önce başlatın.'))
+            return
+        open_docker_osx_web(docker, vm, vm["config"])
         return
     if native_vm_state(vm) == "running":
         webbrowser.open(f"http://127.0.0.1:{vm['config']['web_port']}/vnc.html?autoconnect=1&resize=scale")
@@ -3417,7 +3432,114 @@ def _container_fp(cfg, item, use_kvm, bind_host, iso_path):
     }, sort_keys=True)
 
 
-def launch_docker_osx(kvm_enabled, item, cfg):
+DOCKER_OSX_PAGE = """<!doctype html>
+<meta charset="utf-8"><title>__TITLE__</title>
+<style>html,body{margin:0;height:100%;background:#000;color:#ddd;font:14px sans-serif}
+#s{height:100%}#m{position:fixed;left:12px;bottom:10px;background:#000a;padding:6px 10px;border-radius:8px}</style>
+<div id="s"></div><div id="m">__WAIT__</div>
+<script type="module">
+import RFB from "https://cdn.jsdelivr.net/gh/novnc/noVNC@v1.6.0/core/rfb.js";
+const screen = document.getElementById("s"), msg = document.getElementById("m");
+function connect() {
+  const rfb = new RFB(screen, `ws://${location.hostname}:__PORT__`);
+  rfb.scaleViewport = true;
+  rfb.addEventListener("connect", () => msg.hidden = true);
+  rfb.addEventListener("disconnect", () => { msg.hidden = false; setTimeout(connect, 3000); });
+}
+connect();
+</script>
+"""
+
+
+# Yardımcı konteynerde çalışır: ekran sayfasını sunar ve WebSocket'i asıl konteynere aktarır.
+DOCKER_OSX_PROXY = """
+import http.server, os, socket, threading
+PAGE = os.environ["PAGE"].encode()
+TARGET = (os.environ["TARGET"], 5700)
+
+def pipe(a, b):
+    try:
+        while True:
+            data = a.recv(65536)
+            if not data:
+                break
+            b.sendall(data)
+    except OSError:
+        pass
+    for s in (a, b):
+        try:
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+def forward(client):
+    try:
+        server = socket.create_connection(TARGET)
+    except OSError:
+        client.close()
+        return
+    threading.Thread(target=pipe, args=(server, client), daemon=True).start()
+    pipe(client, server)
+
+def listen():
+    s = socket.create_server(("0.0.0.0", 5700))
+    while True:
+        threading.Thread(target=forward, args=(s.accept()[0],), daemon=True).start()
+
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(PAGE)))
+        self.end_headers()
+        self.wfile.write(PAGE)
+
+threading.Thread(target=listen, daemon=True).start()
+http.server.ThreadingHTTPServer(("0.0.0.0", 8006), Page).serve_forever()
+"""
+
+
+def remove_docker_osx_proxy(docker, name):
+    subprocess.run(docker + ["rm", "-f", name + "-web"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def open_docker_osx_web(docker, item, cfg):
+    """Web ekranını yardımcı konteynerle yayınlar. Her seferinde yeniden oluşturulur; disk asıl konteynerde kalır."""
+    name = get_container_name(item)
+    res = subprocess.run(docker + ["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", name],
+                         capture_output=True, text=True)
+    addresses = res.stdout.split()
+    if not addresses:
+        print(tr('[!] Sistem çalışmıyor. Önce başlatın.'))
+        return
+    remove_docker_osx_proxy(docker, name)
+    lan = bool(cfg.get("lan_access"))
+    bind = "0.0.0.0" if lan else "127.0.0.1"
+    web_port = free_port(cfg.get("web_port", DEFAULT_PORT), set())
+    ws_port = free_port(web_port + 1000, {web_port})
+    cfg["web_port"] = web_port
+    save_vm_config(item, cfg)
+    wait = tr('Ekrana bağlanılıyor... İlk açılış birkaç dakika sürebilir.')
+    page = DOCKER_OSX_PAGE.replace("__TITLE__", item["name"]).replace("__WAIT__", wait).replace("__PORT__", str(ws_port))
+    cmd = docker + ["run", "-d", "--name", name + "-web",
+                    "-p", f"{bind}:{web_port}:8006", "-p", f"{bind}:{ws_port}:5700",
+                    "-e", f"TARGET={addresses[0]}", "-e", f"PAGE={page}",
+                    "--entrypoint", "python", item["image"], "-c", DOCKER_OSX_PROXY]
+    if subprocess.run(cmd).returncode != 0:
+        print(tr('[!] Konteyner oluşturulamadı.'))
+        return
+    url = f"http://127.0.0.1:{web_port}"
+    print(tr('[+] Web ekranı: {}').format(url))
+    if lan:
+        open_lan_firewall_ports(get_vm_id(item), [web_port, ws_port])
+        print(tr('[+] Yerel ağdan erişim: http://{}:{} (parolasız!)').format(get_lan_ip(), web_port))
+    else:
+        close_lan_firewall_ports(get_vm_id(item))
+    time.sleep(1)
+    webbrowser.open(url)
+
+
+def launch_docker_osx(kvm_enabled, item, cfg, conn_choice="1"):
     """Catalina ve öncesi: dockurr/macos desteklemediği için sickcodes/docker-osx kullanılır.
     Disk konteynerin içindedir; bu yüzden mevcut konteyner asla silinip yeniden oluşturulmaz."""
     if not kvm_enabled:
@@ -3443,7 +3565,9 @@ def launch_docker_osx(kvm_enabled, item, cfg):
             "-e", f"RAM={cfg['ram_gb']}",
             "-e", f"SMP={cfg['cpu_cores']}",
             "-e", f"CORES={cfg['cpu_cores']}",
-            "-e", "EXTRA=-display none -vnc 0.0.0.0:99,password=off",
+            "-e", "AUDIO_DRIVER=none",  # konteynerde ses aygıtı yok
+            "-e", "EXTRA=-display none -vnc 0.0.0.0:99,password=off,websocket=5700 "
+                  "-device usb-ehci,id=zvehci -device usb-kbd,bus=zvehci.0 -device usb-tablet,bus=zvehci.0",
             item["image"],
         ]
         if subprocess.run(cmd).returncode != 0:
@@ -3456,12 +3580,15 @@ def launch_docker_osx(kvm_enabled, item, cfg):
     port = get_published_port(docker, name, 5999) or cfg.get("vnc_port", DEFAULT_VNC_PORT)
     print(tr('[+] {} başlatıldı. VNC adresi: 127.0.0.1:{}').format(item["name"], port))
     print(tr('[i] İlk açılışta kurtarma dosyaları indirilir; ekran birkaç dakika sonra gelebilir (docker logs {}).').format(name))
-    open_local_vnc(port, item["name"])
+    if conn_choice == "2":
+        if os.name != "nt" and open_local_vnc(port, item["name"]):
+            return
+    open_docker_osx_web(docker, item, cfg)
 
 
 def launch_container(kvm_enabled, item, cfg, conn_choice="1", capture_errors=False):
     if item.get("engine") == "docker-osx":
-        launch_docker_osx(kvm_enabled, item, cfg)
+        launch_docker_osx(kvm_enabled, item, cfg, conn_choice)
         return
     if is_arm32(item):
         launch_arm32_vm(item, cfg)
@@ -3720,6 +3847,8 @@ def docker_usable(docker):
 
 def remove_vm(docker, vm):
     close_lan_firewall_ports(get_vm_id(vm))
+    if vm.get("engine") == "docker-osx":
+        remove_docker_osx_proxy(docker, get_container_name(vm))
     if is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm) or native_vm_state(vm) == "running":
         if vm_state(docker, vm) == "running":
             power_action(docker, vm, "kill")

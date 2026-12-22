@@ -1351,8 +1351,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         for key, value in (("Content-Type", kind), ("Content-Length", str(len(body))), *extra):
             self.send_header(key, value)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:
+            pass  # tarayıcı yanıtı beklemeden bağlantıyı kapattı (sekme kapatma, yenileme)
 
     def allowed(self, query):
         # Yalnızca yerel adres + gizli anahtar: başka web siteleri komut gönderemesin.
