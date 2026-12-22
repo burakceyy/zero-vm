@@ -467,6 +467,14 @@ def start_installed_menu(kvm_enabled, total_cpu, total_ram):
         launch_container(kvm_enabled, target, target["config"], ask_connection(target, target["config"]))
 
 
+def ask_arch():
+    """Kullanıcıya işlemci ailesi ve bit sorar; iç mimari adını döndürür."""
+    default_cpu = "2" if get_host_arch() == "arm64" else "1"
+    cpu = input(tr('  -> İşlemci ([1] x86, [2] ARM) [Varsayılan: {}]: ').format(default_cpu)).strip() or default_cpu
+    bits = input(tr('  -> Bit ([1] 32-bit, [2] 64-bit) [Varsayılan: 2]: ')).strip() or "2"
+    return ARCH_MAP[("arm" if cpu == "2" else "x86", 32 if bits == "1" else 64)]
+
+
 def install_custom_iso(kvm_enabled, total_cpu, total_ram):
     print(tr("\n--- Özel ISO URL'si ile Sistem Kurulumu ---"))
     print(tr('[i] Doğrudan indirilebilir .iso, .qcow2 veya .img bağlantısı girebilirsiniz.'))
@@ -477,17 +485,15 @@ def install_custom_iso(kvm_enabled, total_cpu, total_ram):
     if not iso_url.startswith(("http://", "https://")):
         print(tr('[!] Geçerli bir HTTP/HTTPS bağlantısı girmelisiniz.'))
         return
-    default_arch = "2" if get_host_arch() == "arm64" else "1"
-    arch_choice = input(tr('  -> Mimari ([1] x86_64, [2] arm64) [Varsayılan: {}]: ').format(default_arch)).strip() or default_arch
-    arch = "arm64" if arch_choice == "2" else "x86_64"
-    if arch != get_host_arch():
+    arch = ask_arch()
+    if not arch_native(arch, get_host_arch()):
         print(tr('[!] UYARI: Çapraz mimari emülasyonu ({} -> {}) KVM olmadan TCG ile çalışır ve belirgin şekilde YAVAŞ olacaktır.').format(get_host_arch(), arch))
     target = {
         "family": "custom",
         "arch": arch,
         "name": custom_name,
         "version": iso_url,
-        "image": "qemux/qemu-arm:latest" if arch == "arm64" else "qemux/qemu:latest",
+        "image": image_for_arch(arch),
         "default_disk": 32
     }
     if is_name_taken(target):
@@ -501,9 +507,9 @@ def install_custom_iso(kvm_enabled, total_cpu, total_ram):
 def install_new_menu(kvm_enabled, total_cpu, total_ram):
     print(tr('\n--- Hangi Platformu Kurmak İstersiniz? ---'))
     print("  [1] macOS (Sequoia, Sonoma, Ventura, Monterey, Big Sur)")
-    print(tr('  [2] Windows (Windows 11/10/8.1/7 + Windows 11/10 ARM64)'))
-    print(tr('  [3] Linux (23 x86_64 + 10 ARM64 Dağıtım)'))
-    print(tr('  [4] BSD (FreeBSD, OpenBSD, NetBSD - x86_64 & ARM64)'))
+    print(tr('  [2] Windows (Windows 11/10/8.1/7/Vista/XP/Server + Windows 11/10 ARM64)'))
+    print(tr('  [3] Linux (x86 ve ARM, 32/64-bit)'))
+    print(tr('  [4] BSD (FreeBSD, OpenBSD, NetBSD)'))
     print("  [5] Android (Bliss OS 16/15/14, Android-x86 9.0/8.1)")
     print(tr('  [6] iOS (vphone-windows / qemu-ios - Gerçek iOS VM)'))
     print(tr("  [7] Özel ISO URL'si ile Kur"))
@@ -520,14 +526,12 @@ def install_new_menu(kvm_enabled, total_cpu, total_ram):
     if not available:
         print(tr('\n[i] Desteklenen tüm {} sürümleri zaten kurulu!').format(get_family_label(family)))
         return
-    arches = {get_vm_arch(val) for val in available}
-    if len(arches) > 1:
-        def_a = "2" if get_host_arch() == "arm64" else "1"
-        ac = input(tr('  -> İşlemci Mimarisi ([1] x86_64, [2] arm64, [3] Tümü) [Varsayılan: {}]: ').format(def_a)).strip() or def_a
-        if ac == "1":
-            available = [val for val in available if get_vm_arch(val) == "x86_64"]
-        elif ac == "2":
-            available = [val for val in available if get_vm_arch(val) == "arm64"]
+    if len({get_vm_arch(val) for val in available}) > 1:
+        arch = ask_arch()
+        available = [val for val in available if get_vm_arch(val) == arch]
+        if not available:
+            print(tr('\n[i] Bu seçimde kurulabilecek sistem yok.'))
+            return
     print(tr('\n--- Kurulacak Yeni {} Sürümünü Seçin ---').format(get_family_label(family)))
     for idx, val in enumerate(available, 1):
         print(f"  [{idx}] {val['name']}")
@@ -538,7 +542,7 @@ def install_new_menu(kvm_enabled, total_cpu, total_ram):
     idx = int(choice) - 1
     if 0 <= idx < len(available):
         target = available[idx]
-        if get_vm_arch(target) != get_host_arch():
+        if not arch_native(get_vm_arch(target), get_host_arch()):
             print(tr('[!] UYARI: Çapraz mimari emülasyonu ({} -> {}) KVM olmadan TCG ile çalışır ve belirgin şekilde YAVAŞ olacaktır.').format(get_host_arch(), get_vm_arch(target)))
         default_cfg = assign_free_ports(load_vm_config(target, total_cpu, total_ram), get_installed_vms(total_cpu, total_ram))
         new_cfg = prompt_hardware_settings(target, total_cpu, total_ram, default_cfg, is_new_install=True)

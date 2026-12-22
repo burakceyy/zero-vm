@@ -28,12 +28,27 @@ OS_CATALOG = {
     "m3": {"family": "macos", "name": "macOS Ventura (13)", "version": "13", "image": "dockurr/macos:latest", "default_disk": 64},
     "m4": {"family": "macos", "name": "macOS Monterey (12)", "version": "12", "image": "dockurr/macos:latest", "default_disk": 64},
     "m5": {"family": "macos", "name": "macOS Big Sur (11)", "version": "11", "image": "dockurr/macos:latest", "default_disk": 64},
+    "m6": {"family": "macos", "name": "macOS Tahoe (26)", "version": "26", "image": "dockurr/macos:latest", "default_disk": 64, "hint": "Deneysel: sanal makinede çok yavaş çalışabilir"},
+    "m7": {"family": "macos", "name": "macOS Catalina (10.15)", "version": "catalina", "image": "sickcodes/docker-osx:latest", "default_disk": 64,
+           "engine": "docker-osx", "hint": "Deneysel: web konsolu yok, VNC istemcisiyle bağlanın (parolasız, yalnızca localhost)"},
+    "m8": {"family": "macos", "name": "macOS Mojave (10.14)", "version": "mojave", "image": "sickcodes/docker-osx:latest", "default_disk": 64,
+           "engine": "docker-osx", "hint": "Deneysel: web konsolu yok, VNC istemcisiyle bağlanın (parolasız, yalnızca localhost)"},
+    "m9": {"family": "macos", "name": "macOS High Sierra (10.13)", "version": "high-sierra", "image": "sickcodes/docker-osx:latest", "default_disk": 64,
+           "engine": "docker-osx", "hint": "Deneysel: web konsolu yok, VNC istemcisiyle bağlanın (parolasız, yalnızca localhost)"},
     # Windows Sürümleri
     "w1": {"family": "windows", "name": "Windows 11 Pro", "version": "11", "image": "dockurr/windows:latest", "default_disk": 64},
     "w2": {"family": "windows", "name": "Windows 10 Pro", "version": "10", "image": "dockurr/windows:latest", "default_disk": 64},
     "w3": {"family": "windows", "name": "Windows 10 LTSC", "version": "10l", "image": "dockurr/windows:latest", "default_disk": 40},
     "w4": {"family": "windows", "name": "Windows 8.1 Pro", "version": "8", "image": "dockurr/windows:latest", "default_disk": 40},
     "w5": {"family": "windows", "name": "Windows 7 Ultimate", "version": "7u", "image": "dockurr/windows:latest", "default_disk": 32, "disk_type": "ide", "boot_mode": "windows_legacy"},
+    "w8": {"family": "windows", "id_slug": "windowsvista_x64", "name": "Windows Vista Ultimate", "version": "vu", "image": "dockurr/windows:latest", "default_disk": 32, "disk_type": "ide", "boot_mode": "windows_legacy"},
+    "w9": {"family": "windows", "id_slug": "windowsxp_x64", "name": "Windows XP Professional x64 Edition",
+           "version": "https://archive.org/download/en_windows_xp_pro_x64_sp2/en_win_xp_pro_x64_with_sp2_vl_X13-41611.iso",
+           "image": "dockurr/windows:latest", "default_disk": 32},
+    "w10": {"family": "windows", "id_slug": "windows2008r2_x64", "name": "Windows Server 2008 R2", "version": "2008", "image": "dockurr/windows:latest", "default_disk": 32},
+    "w11": {"family": "windows", "id_slug": "windows2003_x64", "name": "Windows Server 2003 R2 (64-bit)",
+            "version": "https://archive.org/download/en_win_srv_2003_r2_standard_x64_with_sp2_cd1_x13-05757/en_win_srv_2003_r2_standard_x64_with_sp2_cd1_x13-05757.iso",
+            "image": "dockurr/windows:latest", "default_disk": 32},
     "w6": {"family": "windows", "arch": "arm64", "id_slug": "windows11_arm64", "name": "Windows 11 Pro (ARM64)", "version": "11", "image": "dockurr/windows-arm:latest", "default_disk": 64},
     "w7": {"family": "windows", "arch": "arm64", "id_slug": "windows10_arm64", "name": "Windows 10 Pro (ARM64)", "version": "10", "image": "dockurr/windows-arm:latest", "default_disk": 64},
     # Linux Dağıtımları (qemux/qemu tam listesi)
@@ -97,6 +112,83 @@ OS_CATALOG = {
         "version": "https://cdn.netbsd.org/pub/NetBSD/images/11.1/NetBSD-11.1-amd64.iso",
         "image": "qemux/qemu:latest",
         "default_disk": 24,
+        "hint": "Kullanıcı: root (Şifre yok)"
+    },
+    # 32-bit x86 (i386), qemux/qemu içinde çalışır
+    "x32_alpine": {
+        "family": "linux",
+        "arch": "i386",
+        "id_slug": "alpine_i386",
+        "name": "Alpine Linux 3.24 (x86 32-bit)",
+        "version": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86/alpine-virt-3.24.2-x86.iso",
+        "image": "qemux/qemu:latest",
+        "default_disk": 12,
+        "hint": "Kullanıcı: root (Şifre yok)"
+    },
+    # Ek 32-bit x86 sistemleri
+    "x32_debian": {"family": "linux", "arch": "i386", "id_slug": "debian_i386", "name": "Debian 12 (x86 32-bit)",
+             "version": "https://cdimage.debian.org/cdimage/archive/12.15.0/i386/iso-cd/debian-12.15.0-i386-netinst.iso",
+             "image": "qemux/qemu:latest", "default_disk": 24},
+    "x32_freebsd": {"family": "bsd", "arch": "i386", "id_slug": "freebsd_i386", "name": "FreeBSD 14.4 (x86 32-bit)",
+             "version": "https://download.freebsd.org/releases/i386/i386/ISO-IMAGES/14.4/FreeBSD-14.4-RELEASE-i386-disc1.iso",
+             "image": "qemux/qemu:latest", "default_disk": 24},
+    "x32_openbsd": {"family": "bsd", "arch": "i386", "id_slug": "openbsd_i386", "name": "OpenBSD 8.0 (x86 32-bit)",
+             "version": "https://cdn.openbsd.org/pub/OpenBSD/8.0/i386/install80.iso",
+             "image": "qemux/qemu:latest", "default_disk": 16},
+    "x32_netbsd": {"family": "bsd", "arch": "i386", "id_slug": "netbsd_i386", "name": "NetBSD 11.1 (x86 32-bit)",
+             "version": "https://cdn.netbsd.org/pub/NetBSD/images/11.1/NetBSD-11.1-i386.iso",
+             "image": "qemux/qemu:latest", "default_disk": 16},
+    "x32_android": {"family": "android", "arch": "i386", "id_slug": "androidx86_9_32", "name": "Android-x86 9.0 (x86 32-bit)",
+             "version": "https://downloads.sourceforge.net/project/android-x86/Release%209.0/android-x86-9.0-r2.iso",
+             "image": "qemux/qemu:latest", "default_disk": 16,
+             "vga": "vmware", "hint": "GRUB'da 'Advanced options -> No Hardware Acceleration / VESA' seçin (veya 'e' ile linux satırına 'nomodeset' ekleyin)"},
+    # 32-bit Windows (yeniden eskiye; 8 / 8.1 / 10 elle, diğerleri otomatik kurulum)
+    "x32_win10": {"family": "windows", "arch": "i386", "id_slug": "windows10_i386", "name": "Windows 10 22H2 (32-bit)",
+             "version": "https://archive.org/download/en-us_windows_10_consumer_editions_version_22h2_x86_dvd_90883feb/en-us_windows_10_consumer_editions_version_22h2_x86_dvd_90883feb.iso",
+             "image": "dockurr/windows:latest", "default_disk": 32, "disk_type": "ide", "boot_mode": "windows_legacy",
+             "hint": "Kurulum elle yapılır; ekrandaki adımları izleyin"},
+    "x32_win81": {"family": "windows", "arch": "i386", "id_slug": "windows81_i386", "name": "Windows 8.1 (32-bit)",
+             "version": "https://archive.org/download/en_windows_8.1_with_update_x86_dvd_6051550_202305/en_windows_8.1_with_update_x86_dvd_6051550.iso",
+             "image": "dockurr/windows:latest", "default_disk": 32, "disk_type": "ide", "boot_mode": "windows_legacy",
+             "hint": "Kurulum elle yapılır; ekrandaki adımları izleyin"},
+    "x32_win8": {"family": "windows", "arch": "i386", "id_slug": "windows8_i386", "name": "Windows 8 (32-bit)",
+             "version": "https://archive.org/download/en_windows_8_x86_dvd_915417/en_windows_8_x86_dvd_915417.iso",
+             "image": "dockurr/windows:latest", "default_disk": 32, "disk_type": "ide", "boot_mode": "windows_legacy",
+             "hint": "Kurulum elle yapılır; ekrandaki adımları izleyin"},
+    "x32_win7": {"family": "windows", "arch": "i386", "id_slug": "windows7_i386", "name": "Windows 7 Ultimate (32-bit)", "version": "7u32",
+             "image": "dockurr/windows:latest", "default_disk": 32, "disk_type": "ide", "boot_mode": "windows_legacy"},
+    "x32_win2003": {"family": "windows", "arch": "i386", "id_slug": "windows2003_i386", "name": "Windows Server 2003 R2 (32-bit)",
+             "version": "https://archive.org/download/en_win_srv_2003_r2_standard_with_sp2_cd1_X13-04790/en_win_srv_2003_r2_standard_with_sp2_cd1_X13-04790.iso",
+             "image": "dockurr/windows:latest", "default_disk": 32, "max_ram": 2, "max_cpu": 2},
+    "x32_winxp": {"family": "windows", "arch": "i386", "id_slug": "windowsxp_i386", "name": "Windows XP Professional (32-bit)", "version": "xp",
+             "image": "dockurr/windows:latest", "default_disk": 32, "max_ram": 2, "max_cpu": 2},
+    "x32_win2000": {"family": "windows", "arch": "i386", "id_slug": "windows2000_i386", "name": "Windows 2000 Professional (32-bit)", "version": "2k",
+             "image": "dockurr/windows:latest", "default_disk": 16, "max_ram": 1, "max_cpu": 2},
+    "x32_winme": {"family": "windows", "arch": "i386", "id_slug": "windowsme_i386", "name": "Windows ME (32-bit)", "version": "me",
+             "image": "dockurr/windows:latest", "default_disk": 16, "max_ram": 1, "max_cpu": 1},
+    "x32_win98": {"family": "windows", "arch": "i386", "id_slug": "windows98_i386", "name": "Windows 98 (32-bit)", "version": "98",
+             "image": "dockurr/windows:latest", "default_disk": 16, "max_ram": 1, "max_cpu": 1},
+    "x32_win95": {"family": "windows", "arch": "i386", "id_slug": "windows95_i386", "name": "Windows 95 (32-bit)", "version": "95",
+             "image": "dockurr/windows:latest", "default_disk": 8, "max_ram": 1, "max_cpu": 1},
+    # Diğer 32-bit Linux dağıtımları
+    "x32_slack": {"family": "linux", "arch": "i386", "id_slug": "slack_i386", "name": "Slackware 15.0 (x86 32-bit)",
+             "version": "https://mirrors.slackware.com/slackware/slackware-iso/slackware-15.0-iso/slackware-15.0-install-dvd.iso",
+             "image": "qemux/qemu:latest", "default_disk": 32},
+    "x32_antix": {"family": "linux", "arch": "i386", "id_slug": "antix_i386", "name": "antiX 23.2 (x86 32-bit)",
+             "version": "https://downloads.sourceforge.net/project/antix-linux/Final/antiX-23.2/antiX-23.2_386-full.iso",
+             "image": "qemux/qemu:latest", "default_disk": 16},
+    "a32_debian": {"family": "linux", "arch": "arm32", "id_slug": "debian_armv7", "name": "Debian 12 (ARM 32-bit, experimental)",
+             "version": "https://cdimage.debian.org/cdimage/archive/12.15.0/armhf/iso-cd/debian-12.15.0-armhf-netinst.iso",
+             "image": "qemux/qemu-arm:latest", "default_disk": 16},
+    # 32-bit ARM (armv7): Docker yerine bilgisayardaki qemu-system-arm ile çalışır
+    "a32_alpine": {
+        "family": "linux",
+        "arch": "arm32",
+        "id_slug": "alpine_armv7",
+        "name": "Alpine Linux 3.24 (ARM 32-bit, experimental)",
+        "version": "https://dl-cdn.alpinelinux.org/alpine/v3.24",
+        "image": "qemux/qemu-arm:latest",
+        "default_disk": 8,
         "hint": "Kullanıcı: root (Şifre yok)"
     },
     # BSD ARM64 Sürümleri (Resmi AArch64 ISO Bağlantıları, qemux/qemu-arm)
@@ -343,6 +435,22 @@ def tr(text):
 
 # İngilizce çeviriler: anahtar, koddaki Türkçe metindir.
 EN = {
+    '[i] Sistem zaten çalışıyor. Açık terminal penceresine bakın.': '[i] The system is already running. Check the open terminal window.',
+    '[!] qemu-system-arm bulunamadı. Linux: sudo apt install qemu-system-arm qemu-utils | Windows: qemu.org/download': '[!] qemu-system-arm not found. Linux: sudo apt install qemu-system-arm qemu-utils | Windows: qemu.org/download',
+    '[!] 32-bit ARM UEFI bulunamadı. Linux: sudo apt install qemu-efi-arm': '[!] 32-bit ARM UEFI not found. Linux: sudo apt install qemu-efi-arm',
+    '[!] Terminal penceresi açılamadı. xterm kurun.': '[!] Could not open a terminal window. Install xterm.',
+    '[+] 32-bit ARM sistemi ayrı bir terminal penceresinde başlatıldı.': '[+] The 32-bit ARM system was started in a separate terminal window.',
+    '[i] 32-bit ARM sistemi için bu işlem yapılamıyor.': '[i] This action is not available for a 32-bit ARM system.',
+    '[i] 32-bit ARM sistemi terminal penceresinde çalışır, tarayıcı ekranı yoktur.': '[i] A 32-bit ARM system runs in a terminal window and has no browser screen.',
+    '[!] Konteyner oluşturulamadı.': '[!] The container could not be created.',
+    '[!] {} için KVM (/dev/kvm) gerekli.': '[!] KVM (/dev/kvm) is required for {}.',
+    '[!] Konteyner başlatılamadı: docker logs {}': '[!] The container could not be started: docker logs {}',
+    '[+] {} başlatıldı. VNC adresi: 127.0.0.1:{}': '[+] {} started. VNC address: 127.0.0.1:{}',
+    '[i] İlk açılışta kurtarma dosyaları indirilir; ekran birkaç dakika sonra gelebilir (docker logs {}).': '[i] Recovery files are downloaded on first boot; the screen may take a few minutes (docker logs {}).',
+    '[!] Bu sistemin diski Docker konteynerinin içinde; anlık görüntü, klon ve yedek desteklenmiyor.': "[!] This system's disk is inside the Docker container; snapshots, clones and backups are not supported.",
+    'Deneysel: sanal makinede çok yavaş çalışabilir': 'Experimental: may be very slow in a virtual machine',
+    'Deneysel: web konsolu yok, VNC istemcisiyle bağlanın (parolasız, yalnızca localhost)': 'Experimental: no web console, connect with a VNC client (no password, localhost only)',
+    '[+] Tamam.': '[+] Done.',
     '\n--- Bağlantı Yöntemi Seçin ---': '\n--- Select Connection Method ---',
     '\n--- Başlatılacak Kurulu Sistemi Seçin ---': '\n--- Select the Installed System to Start ---',
     '\n--- Hangi Platformu Kurmak İstersiniz? ---': '\n--- Which Platform Do You Want to Install? ---',
@@ -603,6 +711,7 @@ EN = {
     'İmajı Güncelle': 'Update Image',
     'Kullanıcı: arch | Şifre: arch': 'User: arch | Password: arch',
     'Kullanıcı: root (Şifre yok)': 'User: root (no password)',
+    'Kurulum elle yapılır; ekrandaki adımları izleyin': 'Installation is manual; follow the on-screen steps',
     'Kurulum için (I)nstall veya kabuk için (S)hell seçin': 'Choose (I)nstall to install or (S)hell for a shell',
     'vphone-windows / vphone-linux (Vulkan GPU, qemu-vphone). İlk kurulumda WSL2 ile iOS imajı oluşturulur.': 'vphone-windows / vphone-linux (Vulkan GPU, qemu-vphone). First setup creates the iOS image via WSL2.',
     'Katlanabilir iPhone Duo sanal cihazı (Ctrl+F ile katla/aç).': 'Foldable iPhone Duo virtual device (Ctrl+F to fold/unfold).',
@@ -687,6 +796,11 @@ EN = {
     '[i] Docker Desktop yanıt vermiyor, yeniden başlatılıyor...': '[i] Docker Desktop is not responding, restarting it...',
     '[i] Bu sistem arm64 mimarisi için; x86_64 üzerinde Docker binfmt/QEMU emülasyonu gerekir.': '[i] This system is for arm64; Docker binfmt/QEMU emulation is required on x86_64.',
     '  Mimari            : {}': '  Architecture      : {}',
+    '  -> İşlemci ([1] x86, [2] ARM) [Varsayılan: {}]: ': '  -> Processor ([1] x86, [2] ARM) [Default: {}]: ',
+    '  -> Bit ([1] 32-bit, [2] 64-bit) [Varsayılan: 2]: ': '  -> Bits ([1] 32-bit, [2] 64-bit) [Default: 2]: ',
+    '  [3] Linux (x86 ve ARM, 32/64-bit)': '  [3] Linux (x86 and ARM, 32/64-bit)',
+    '  [4] BSD (FreeBSD, OpenBSD, NetBSD)': '  [4] BSD (FreeBSD, OpenBSD, NetBSD)',
+    '\n[i] Bu seçimde kurulabilecek sistem yok.': '\n[i] No installable system for this selection.',
     'Linux & BSD (ARM64)': 'Linux & BSD (ARM64)',
     'Windows 11 (ARM64)': 'Windows 11 (ARM64)',
     'Akıcı (yerel ARM64 KVM)': 'Smooth (native ARM64 KVM)',
@@ -792,7 +906,7 @@ def build_docker_qemu_args(cfg, item):
     if machine_type:
         args.extend(["-machine", machine_type])
     cpu_type = cfg.get("cpu_type") or ""
-    if cpu_type == "host" and get_vm_arch(item, cfg) != get_host_arch():
+    if cpu_type == "host" and not arch_native(get_vm_arch(item, cfg), get_host_arch()):
         cpu_type = "max"
     if cpu_type:
         args.extend(["-cpu", cpu_type])
@@ -855,13 +969,39 @@ def get_os_info():
     return system, distro
 
 
+def arch_native(vm_arch, host_arch):
+    """32-bit x86 sistemler x86_64 işlemcide KVM ile doğrudan çalışır."""
+    return vm_arch == host_arch or (vm_arch == "i386" and host_arch == "x86_64")
+
+
+# (işlemci ailesi, bit) <-> iç mimari adı
+ARCH_MAP = {("x86", 32): "i386", ("x86", 64): "x86_64", ("arm", 32): "arm32", ("arm", 64): "arm64"}
+
+
+def arch_cpu_bits(arch):
+    for key, value in ARCH_MAP.items():
+        if value == arch:
+            return key
+    return ("x86", 64)
+
+
+def hw_caps(item):
+    """Eski/32-bit sistemlerin kaldırabileceği en fazla (RAM GB, CPU); 0 = sınır yok."""
+    ram = item.get("max_ram") or {"i386": 4, "arm32": 2}.get(get_vm_arch(item), 0)
+    return ram, item.get("max_cpu", 0)
+
+
+def image_for_arch(arch):
+    return "qemux/qemu-arm:latest" if arch in ("arm32", "arm64") else "qemux/qemu:latest"
+
+
 def get_host_arch():
     return "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
 
 
 def get_vm_arch(item, cfg=None):
     arch = (cfg or {}).get("arch") or (item or {}).get("arch") or ""
-    if arch in ("arm64", "x86_64"):
+    if arch in ("arm64", "x86_64", "i386", "arm32"):
         return arch
     img = (item or {}).get("image") or (cfg or {}).get("image") or ""
     if "windows-arm" in img or "qemu-arm" in img:
@@ -1099,6 +1239,11 @@ def load_vm_config(item, total_cpu, total_ram, custom_dir=None):
         "lan_access": False,
         "hint": item.get("hint", "")
     }
+    ram_limit, cpu_limit = hw_caps(item)
+    if ram_limit:
+        default_cfg["ram_gb"] = min(default_cfg["ram_gb"], ram_limit)
+    if cpu_limit:
+        default_cfg["cpu_cores"] = min(default_cfg["cpu_cores"], cpu_limit)
     for k, _, _ in QEMU_HW_FIELDS:
         default_cfg[k] = item.get(k, "")
     default_cfg["qemu_args"] = ""
@@ -1439,6 +1584,7 @@ KNOWN_IMAGES = (
     "dockurr/windows-arm:latest",
     "qemux/qemu:latest",
     "qemux/qemu-arm:latest",
+    "sickcodes/docker-osx:latest",
 )
 
 
@@ -1589,7 +1735,111 @@ def ios_vm_state(vm):
     return ""
 
 
+def is_arm32(vm):
+    return get_vm_arch(vm, vm.get("config")) == "arm32"
+
+
+def _arm32_pid(vm):
+    path = vm.get("path") or get_vm_storage_dir(vm)
+    try:
+        with open(os.path.join(path, "qemu.pid"), "r", encoding="utf-8") as f:
+            pid = int(f.read().strip())
+    except (OSError, ValueError):
+        return 0
+    return pid if _pid_alive(pid) else 0
+
+
+def _find_arm32_firmware(qemu):
+    """32-bit ARM UEFI dosyalarını (kod, değişken şablonu) döndürür."""
+    qdir = os.path.dirname(os.path.realpath(qemu))
+    dirs = ["/usr/share/AAVMF", "/usr/share/edk2/arm", "/usr/share/qemu",
+            os.path.join(qdir, "share"), os.path.join(qdir, "..", "share", "qemu")]
+    for d in dirs:
+        for code, nvram in (("AAVMF32_CODE.fd", "AAVMF32_VARS.fd"), ("edk2-arm-code.fd", "edk2-arm-vars.fd"),
+                            ("QEMU_EFI-pflash.raw", "vars-template-pflash.raw")):
+            pair = (os.path.join(d, code), os.path.join(d, nvram))
+            if all(os.path.isfile(p) for p in pair):
+                return pair
+    return None
+
+
+def launch_arm32_vm(item, cfg):
+    """32-bit ARM sistemini (Alpine netboot veya özel imaj) terminal penceresinde açar."""
+    folder = cfg["storage_dir"]
+    os.makedirs(folder, exist_ok=True)
+    save_vm_config(item, cfg)
+    if _arm32_pid({"path": folder}):
+        print(tr('[i] Sistem zaten çalışıyor. Açık terminal penceresine bakın.'))
+        return
+    qemu = shutil.which("qemu-system-arm")
+    if not qemu and os.name == "nt":
+        guess = os.path.join(os.environ.get("ProgramFiles", "C:/Program Files"), "qemu", "qemu-system-arm.exe")
+        qemu = guess if os.path.isfile(guess) else None
+    if not qemu:
+        print(tr('[!] qemu-system-arm bulunamadı. Linux: sudo apt install qemu-system-arm qemu-utils | Windows: qemu.org/download'))
+        return
+    cmd = [qemu, "-M", "virt", "-cpu", "cortex-a15",
+           "-m", str(min(int(cfg.get("ram_gb", 1)), 2) * 1024), "-smp", str(min(int(cfg.get("cpu_cores", 2)), 4)),
+           "-netdev", "user,id=net0", "-device", "virtio-net-device,netdev=net0",
+           "-pidfile", os.path.join(folder, "qemu.pid"), "-nographic"]
+    url = item.get("version") or cfg.get("version")
+    disk = os.path.join(folder, "data.qcow2")
+    disk_format = "qcow2"
+    if item.get("family") == "custom" or url.lower().endswith(".iso"):
+        firmware = _find_arm32_firmware(qemu)
+        if not firmware:
+            print(tr('[!] 32-bit ARM UEFI bulunamadı. Linux: sudo apt install qemu-efi-arm'))
+            return
+        nvram = os.path.join(folder, "efivars.fd")
+        if not os.path.isfile(nvram):
+            shutil.copyfile(firmware[1], nvram)
+        cmd += ["-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={firmware[0]}",
+                "-drive", f"if=pflash,format=raw,unit=1,file={nvram}"]
+        ext = os.path.splitext(url.split("?")[0])[1].lower()
+        if ext in (".qcow2", ".img"):
+            disk = os.path.join(folder, "boot" + ext)
+            disk_format = "qcow2" if ext == ".qcow2" else "raw"
+            if not os.path.isfile(disk):
+                _download_file(url, disk, progress=True, check_html=True, label="disk")
+        else:
+            iso = os.path.join(folder, "boot.iso")
+            if not os.path.isfile(iso):
+                _download_file(url, iso, progress=True, check_html=True, label="ISO")
+            cmd += ["-device", "virtio-scsi-device",
+                    "-drive", f"if=none,id=cd,format=raw,media=cdrom,readonly=on,file={iso}",
+                    "-device", "scsi-cd,drive=cd,bootindex=1"]
+    else:
+        files = []
+        for name in ("vmlinuz-lts", "initramfs-lts"):
+            dest = os.path.join(folder, name)
+            if not os.path.isfile(dest):
+                _download_file(f"{url}/releases/armv7/netboot/{name}", dest, progress=True, label=name)
+            files.append(dest)
+        cmd += ["-kernel", files[0], "-initrd", files[1],
+                "-append", f"console=ttyAMA0 ip=dhcp alpine_repo={url}/main modloop={url}/releases/armv7/netboot/modloop-lts"]
+    qemu_img = shutil.which("qemu-img") or os.path.join(os.path.dirname(qemu), "qemu-img.exe")
+    if not os.path.isfile(disk) and os.path.isfile(qemu_img):
+        subprocess.run([qemu_img, "create", "-f", "qcow2", disk, f"{cfg.get('disk_gb', 8)}G"], check=False)
+    if os.path.isfile(disk):
+        cmd += ["-drive", f"if=none,format={disk_format},id=data,file={disk}",
+                "-device", "virtio-blk-device,drive=data,bootindex=0"]
+    if os.name == "nt":
+        subprocess.Popen(cmd, creationflags=subprocess.CREATE_NEW_CONSOLE)
+    else:
+        for term, flag in (("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("konsole", "-e"),
+                           ("xfce4-terminal", "-x"), ("xterm", "-e")):
+            if shutil.which(term):
+                subprocess.Popen([term, flag] + cmd)
+                break
+        else:
+            print(tr('[!] Terminal penceresi açılamadı. xterm kurun.'))
+            return
+    print(tr('[+] 32-bit ARM sistemi ayrı bir terminal penceresinde başlatıldı.'))
+
+
 def vm_state(docker, vm):
+    if is_arm32(vm):
+        return "running" if _arm32_pid(vm) else "off"
     if native_vm_state(vm) == "running":
         return "running"
     if is_ios_vm(vm):
@@ -1920,6 +2170,18 @@ def power_action(docker, vm, action):
     """action: stop, kill, pause, unpause"""
     messages = {"stop": tr('güvenli şekilde kapatılıyor (2 dakikaya kadar sürebilir)'), "kill": tr('zorla kapatılıyor'),
                 "pause": tr('duraklatılıyor'), "unpause": tr('devam ettiriliyor')}
+    if is_arm32(vm):
+        pid = _arm32_pid(vm)
+        if action in ("pause", "unpause") or not pid:
+            print(tr('[i] 32-bit ARM sistemi için bu işlem yapılamıyor.'))
+            return False
+        os.kill(pid, 15)
+        for _ in range(50):
+            if not _arm32_pid(vm):
+                break
+            time.sleep(0.2)
+        print(tr('[+] Tamam.'))
+        return True
     if native_backend(vm, docker) == "native":
         print(f"[*] {vm['name']} {messages[action]}...")
         ok = native_power_action(vm, action)
@@ -2095,7 +2357,9 @@ def open_folder(path):
 
 
 def backup_vm(docker, vm, dest):
-    if container_state(docker, get_container_name(vm)) in ("running", "paused", "restarting"):
+    if disk_in_container(vm):
+        return False
+    if (vm_state(docker, vm) if is_arm32(vm) else container_state(docker, get_container_name(vm))) in ("running", "paused", "restarting"):
         print(tr('[!] Yedek almadan önce sistemi kapatın.'))
         return False
     src, dest = os.path.abspath(vm["path"]), os.path.abspath(dest)
@@ -2207,6 +2471,9 @@ def vm_info(docker, vm):
 
 
 def open_web(docker, vm):
+    if is_arm32(vm):
+        print(tr('[i] 32-bit ARM sistemi terminal penceresinde çalışır, tarayıcı ekranı yoktur.'))
+        return
     if native_vm_state(vm) == "running":
         webbrowser.open(f"http://127.0.0.1:{vm['config']['web_port']}/vnc.html?autoconnect=1&resize=scale")
         return
@@ -2285,10 +2552,18 @@ def list_snapshots(vm):
     return sorted(n for n in os.listdir(folder) if not n.endswith(".tmp")) if os.path.isdir(folder) else []
 
 
+def disk_in_container(vm):
+    """docker-osx diski konteynerin içinde tutar; klasör kopyası diski kapsamaz."""
+    if vm.get("engine") != "docker-osx" and not os.path.isfile(os.path.join(vm.get("path") or "", ".docker_osx")):
+        return False
+    print(tr('[!] Bu sistemin diski Docker konteynerinin içinde; anlık görüntü, klon ve yedek desteklenmiyor.'))
+    return True
+
+
 def take_snapshot(docker, vm, name):
     name = clean_name(name)
     dest = os.path.join(SNAPSHOT_ROOT, get_vm_id(vm), name)
-    if not name or not is_off(docker, vm):
+    if disk_in_container(vm) or not name or not is_off(docker, vm):
         return
     if os.path.exists(dest):
         print(tr('[!] Bu adda bir anlık görüntü var.'))
@@ -2303,7 +2578,7 @@ def take_snapshot(docker, vm, name):
 
 
 def restore_snapshot(docker, vm, name):
-    if name not in list_snapshots(vm) or not is_off(docker, vm):
+    if disk_in_container(vm) or name not in list_snapshots(vm) or not is_off(docker, vm):
         return
     path, src = vm["path"], os.path.join(SNAPSHOT_ROOT, get_vm_id(vm), name)
     new, old = path + ".yeni", path + ".eski"
@@ -2326,7 +2601,7 @@ def delete_snapshot(vm, name):
 
 def clone_vm(docker, vm, label):
     label = label.strip()
-    if not label or not is_off(docker, vm):
+    if disk_in_container(vm) or not label or not is_off(docker, vm):
         return
     n = 1
     while os.path.exists(os.path.join(DEFAULT_STORAGE_ROOT, f"{get_vm_id(vm)}_klon{n}")):
@@ -3142,7 +3417,55 @@ def _container_fp(cfg, item, use_kvm, bind_host, iso_path):
     }, sort_keys=True)
 
 
+def launch_docker_osx(kvm_enabled, item, cfg):
+    """Catalina ve öncesi: dockurr/macos desteklemediği için sickcodes/docker-osx kullanılır.
+    Disk konteynerin içindedir; bu yüzden mevcut konteyner asla silinip yeniden oluşturulmaz."""
+    if not kvm_enabled:
+        print(tr('[!] {} için KVM (/dev/kvm) gerekli.').format(item["name"]))
+        return
+    docker = get_docker_cmd()
+    name = get_container_name(item)
+    state = container_state(docker, name)
+    if state == "paused":
+        power_action(docker, item, "unpause")
+    elif state in ("exited", "created"):
+        if subprocess.run(docker + ["start", name]).returncode != 0:
+            print(tr('[!] Konteyner başlatılamadı: docker logs {}').format(name))
+            return
+    elif state != "running":
+        port = free_port(cfg.get("vnc_port", DEFAULT_VNC_PORT), set())
+        cfg["vnc_port"] = port
+        save_vm_config(item, cfg)
+        cmd = docker + [
+            "run", "-d", "-i", "--name", name, "--device", "/dev/kvm",
+            "-p", f"127.0.0.1:{port}:5999",
+            "-e", f"SHORTNAME={item['version']}",
+            "-e", f"RAM={cfg['ram_gb']}",
+            "-e", f"SMP={cfg['cpu_cores']}",
+            "-e", f"CORES={cfg['cpu_cores']}",
+            "-e", "EXTRA=-display none -vnc 0.0.0.0:99,password=off",
+            item["image"],
+        ]
+        if subprocess.run(cmd).returncode != 0:
+            print(tr('[!] Konteyner oluşturulamadı.'))
+            return
+        # Depo klasörü boş kalırsa sistem "kurulu" listesinde görünmez.
+        os.makedirs(cfg["storage_dir"], exist_ok=True)
+        with open(os.path.join(cfg["storage_dir"], ".docker_osx"), "w") as f:
+            f.write(name)
+    port = get_published_port(docker, name, 5999) or cfg.get("vnc_port", DEFAULT_VNC_PORT)
+    print(tr('[+] {} başlatıldı. VNC adresi: 127.0.0.1:{}').format(item["name"], port))
+    print(tr('[i] İlk açılışta kurtarma dosyaları indirilir; ekran birkaç dakika sonra gelebilir (docker logs {}).').format(name))
+    open_local_vnc(port, item["name"])
+
+
 def launch_container(kvm_enabled, item, cfg, conn_choice="1", capture_errors=False):
+    if item.get("engine") == "docker-osx":
+        launch_docker_osx(kvm_enabled, item, cfg)
+        return
+    if is_arm32(item):
+        launch_arm32_vm(item, cfg)
+        return
     if is_ios_vm(item):
         launch_ios_vm(item, cfg, safe_mode=(conn_choice == "2"))
         return
@@ -3195,7 +3518,7 @@ def launch_container(kvm_enabled, item, cfg, conn_choice="1", capture_errors=Fal
 
     vm_arch = get_vm_arch(item, cfg)
     host_arch = get_host_arch()
-    use_kvm = kvm_enabled and (vm_arch == host_arch)
+    use_kvm = kvm_enabled and arch_native(vm_arch, host_arch)
     lan = bool(cfg.get("lan_access"))
     bind_host = "0.0.0.0" if lan else "127.0.0.1"
     extra_port_pairs = parse_ports(cfg.get("extra_ports", ""))
@@ -3219,7 +3542,7 @@ def launch_container(kvm_enabled, item, cfg, conn_choice="1", capture_errors=Fal
     else:
         print(tr('  Ağ Erişimi        : Yalnızca Localhost (127.0.0.1)'))
     print(tr('  KVM Hızı          : {}').format('AKTİF' if use_kvm else 'KAPALI'))
-    if vm_arch != host_arch:
+    if not arch_native(vm_arch, host_arch):
         print(tr('[!] UYARI: Çapraz mimari emülasyonu ({} -> {}) KVM olmadan TCG ile çalışır ve belirgin şekilde YAVAŞ olacaktır.').format(host_arch, vm_arch))
     if item.get("image") == "dockurr/windows-arm:latest" and host_arch != "arm64":
         print(tr('[i] Bu sistem arm64 mimarisi için; x86_64 üzerinde Docker binfmt/QEMU emülasyonu gerekir.'))
@@ -3397,7 +3720,7 @@ def docker_usable(docker):
 
 def remove_vm(docker, vm):
     close_lan_firewall_ports(get_vm_id(vm))
-    if is_ios_vm(vm) or is_wsl_qemu_vm(vm) or native_vm_state(vm) == "running":
+    if is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm) or native_vm_state(vm) == "running":
         if vm_state(docker, vm) == "running":
             power_action(docker, vm, "kill")
         _native_clear_pids(vm)

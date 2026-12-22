@@ -441,6 +441,171 @@ dialog details.hw summary{cursor:pointer;font-size:13px;font-weight:600;color:va
 dialog .bar{justify-content:flex-end;margin:22px 0 0}
 
 @media(max-width:760px){body{display:block;height:auto}aside{border-right:0;border-bottom:1px solid var(--line)}main{display:block}.scroll{padding:20px 16px}}
+
+/* yenilenen görünüm */
+:root{--bg:#0e1321;--side:#121829;--surf:#171f33;--hover:#202a43;--line:#29344f;--text:#e8edf8;--mute:#93a0bd;--a:#5eead4;--a-ink:#06211d;--ok:#4ade80;--warn:#fbbf24;--bad:#fb7185}
+@media(prefers-color-scheme:light){:root{--bg:#f2f4fa;--side:#fff;--surf:#fff;--hover:#e9edf7;--line:#dbe1ee;--text:#151b2c;--mute:#5d6884;--a:#0f766e;--a-ink:#fff;--ok:#15803d;--warn:#a16207;--bad:#be123c}}
+body{grid-template-columns:280px 1fr}
+aside{padding:20px 14px 14px}
+.brand{font-size:19px;font-weight:700;gap:12px}
+.mark{width:22px;height:18px;border:2px solid var(--a);border-radius:5px;box-shadow:inset 0 -5px 0 color-mix(in srgb,var(--a) 35%,transparent)}
+button,.btn{height:36px;border-radius:9px;padding:0 14px}
+.ico{width:32px;height:32px;padding:0}
+input,select{height:38px;border-radius:9px;padding:0 12px}
+.primary{box-shadow:0 4px 14px color-mix(in srgb,var(--a) 25%,transparent)}
+.vm{border-radius:11px;padding:10px;margin-bottom:4px;border:1px solid transparent}
+.vm.on{background:color-mix(in srgb,var(--a) 11%,transparent);border-color:color-mix(in srgb,var(--a) 35%,transparent)}
+.vm.on::before{display:none}
+.running{box-shadow:0 0 8px var(--ok)}
+.foot details summary{cursor:pointer;color:var(--mute);padding:8px 14px;border-radius:9px}
+.foot details summary:hover{background:var(--hover);color:var(--text)}
+.foot details{max-height:38vh;overflow:auto}
+.nav{height:32px;flex:none}
+.scroll{padding:30px clamp(18px,3vw,44px)}
+#view{max-width:1120px;margin:0 auto}
+#view .head{gap:18px;padding:22px 24px;border:1px solid var(--line);border-radius:18px;background:radial-gradient(120% 160% at 0 0,color-mix(in srgb,var(--a) 14%,transparent),transparent 60%),var(--surf)}
+.head h2{font-size:28px;font-weight:700;letter-spacing:-.02em}
+.osi.lg{width:60px;height:60px;border-radius:16px;font-size:25px}
+.bar{gap:10px}
+#view>.bar{padding:10px;background:var(--side);border:1px solid var(--line);border-radius:14px}
+.panel{border-radius:16px}
+.panel>header{min-height:52px;padding:8px 12px 8px 20px}
+.panel h3{font-size:15px}
+.panel .body{padding:6px 20px 18px}
+.drop{border-width:2px;border-radius:12px;padding:22px}
+.panel.over .drop{background:color-mix(in srgb,var(--a) 10%,transparent)}
+.welcome{margin:8vh auto;text-align:center;max-width:460px;padding:40px 28px;border:1px dashed var(--line);border-radius:20px}
+dialog{border-radius:18px;box-shadow:0 24px 70px #0007}
+dialog::backdrop{background:#050814aa;backdrop-filter:blur(4px)}
+#con summary{padding:11px 22px}
+pre{color:var(--text);opacity:.85}
+@media(max-width:760px){body{display:block}.foot details{max-height:none}}
+/* sahne: yüzen paneller ve efektler */
+body{padding:14px;gap:14px;background:var(--bg);isolation:isolate}
+body::before{content:"";position:fixed;inset:-20%;z-index:-1;pointer-events:none;background:radial-gradient(35% 40% at 20% 20%,#6d5dfc55,transparent),radial-gradient(30% 40% at 80% 25%,#14b8a644,transparent),radial-gradient(40% 35% at 60% 85%,#ec489933,transparent);animation:aurora 18s ease-in-out infinite alternate}
+@keyframes aurora{to{transform:translate(6%,-5%) rotate(8deg) scale(1.1)}}
+aside,main,#con{background:color-mix(in srgb,var(--side) 72%,transparent);backdrop-filter:blur(22px) saturate(140%)}
+aside,main{border:1px solid color-mix(in srgb,var(--text) 11%,transparent);border-radius:22px;box-shadow:0 20px 50px #0004}
+main{overflow:hidden}
+#con{margin:0 12px 12px;border:1px solid var(--line);border-radius:14px}
+#con summary::after{content:"● ● ●";margin-left:auto;font-size:9px;letter-spacing:3px;color:var(--mute)}
+.mark{animation:glow 3s ease-in-out infinite}
+@keyframes glow{50%{box-shadow:0 0 18px var(--a)}}
+.primary{position:relative;overflow:hidden;border:0;background:linear-gradient(110deg,#5eead4,#a5b4fc,#f0abfc,#5eead4);background-size:250% 100%;color:#10142a;animation:flow 6s linear infinite}
+.primary:not(:disabled):hover{background:linear-gradient(110deg,#5eead4,#a5b4fc,#f0abfc,#5eead4);background-size:250% 100%;color:#10142a}
+@keyframes flow{to{background-position:-250% 0}}
+button:not(:disabled),.btn{transition:transform .18s,box-shadow .18s,background-color .18s}
+button:not(:disabled):hover,.btn:hover{transform:translateY(-2px);box-shadow:0 8px 20px #0004}
+button:not(:disabled):active{transform:scale(.95)}
+.vm{transition:transform .2s,background .2s}.vm:hover{transform:translateX(5px)}
+.running{animation:pulse 1.8s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 #4ade80aa}100%{box-shadow:0 0 0 9px #4ade8000}}
+#view{display:flex;flex-direction:column}
+#view>*{flex:none}
+#view .head{position:relative;min-height:190px;padding:30px 260px 30px 30px;overflow:hidden}
+.head::before,.head::after{content:"";position:absolute;right:34px}
+.head::before{top:28px;width:190px;height:116px;border:7px solid #05070f;border-radius:14px;background:#111827;box-shadow:0 0 0 1px var(--line),0 18px 30px #0006}
+.head::after{top:151px;right:94px;width:70px;height:10px;border-radius:8px 8px 3px 3px;background:var(--line)}
+.head:has(.dot.running)::before{background:repeating-linear-gradient(#0000 0 3px,#0003 3px 4px),linear-gradient(120deg,#6d5dfc,#14b8a6,#ec4899,#6d5dfc);background-size:auto,300% 100%;box-shadow:0 0 45px #6d5dfc99;animation:screen 7s linear infinite}
+@keyframes screen{to{background-position:0 0,-300% 0}}
+.head:has(.dot.paused)::before{background:#78591a}
+.panel,#view .head{--x:50%;--y:-200px}
+.panel{background:radial-gradient(320px at var(--x) var(--y),color-mix(in srgb,var(--a) 16%,transparent),transparent 70%),color-mix(in srgb,var(--surf) 80%,transparent);transition:border-color .25s,box-shadow .25s}
+.panel:hover{border-color:color-mix(in srgb,var(--a) 55%,transparent);box-shadow:0 14px 34px #0004}
+#view>.bar{order:9;position:sticky;bottom:0;z-index:5;justify-content:center;margin:22px auto 0;border-radius:99px;backdrop-filter:blur(18px);background:color-mix(in srgb,var(--surf) 80%,transparent);box-shadow:0 14px 40px #0006}
+#view>.bar button{border-radius:99px}#view>.bar .sp{display:none}
+#view.enter>*:not(.bar){animation:rise .55s cubic-bezier(.2,.8,.2,1) both}
+#view.enter>*:nth-child(3){animation-delay:.1s}
+#view.enter>*:nth-child(n+4){animation-delay:.18s}
+@keyframes rise{from{opacity:0;transform:translateY(24px) scale(.97)}}
+dialog[open]{animation:pop .3s cubic-bezier(.2,1.4,.4,1)}
+@keyframes pop{from{opacity:0;transform:scale(.88)}}
+/* ince ayrıntılar */
+body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background-image:radial-gradient(color-mix(in srgb,var(--text) 14%,transparent) 1px,transparent 1.5px);background-size:26px 26px;mask-image:linear-gradient(#000,transparent 85%)}
+#view .head{background:radial-gradient(90% 150% at 100% 50%,color-mix(in srgb,var(--os,var(--a)) 38%,transparent),transparent 65%),color-mix(in srgb,var(--surf) 78%,transparent);border-color:color-mix(in srgb,var(--os,var(--a)) 45%,transparent)}
+.head h2{font-size:clamp(28px,3.4vw,42px);line-height:1.1;background:linear-gradient(100deg,var(--text) 35%,var(--os,var(--a)));-webkit-background-clip:text;background-clip:text;color:transparent}
+.head .osi.lg{width:76px;height:76px;border-radius:22px;box-shadow:0 12px 34px color-mix(in srgb,var(--c) 55%,transparent);animation:float 4s ease-in-out infinite}
+@keyframes float{50%{transform:translateY(-7px)}}
+.vm{background:color-mix(in srgb,var(--surf) 55%,transparent)}
+.vm.on{box-shadow:inset 3px 0 0 var(--a),0 8px 22px color-mix(in srgb,var(--a) 18%,transparent)}
+.ports span{padding:3px 10px;border-radius:99px;border:1px solid var(--line);background:var(--bg)}
+.ports{gap:6px}
+.meter{height:8px;margin-top:8px;border-radius:99px;background:var(--line);overflow:hidden}
+.meter i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#5eead4,#a5b4fc,#f0abfc);box-shadow:0 0 12px #a5b4fc;animation:fill 1s ease-out}
+@keyframes fill{from{width:0}}
+.ripple{position:fixed;z-index:99;width:14px;height:14px;margin:-7px;border-radius:50%;border:2px solid var(--a);pointer-events:none;animation:ripple .6s ease-out forwards}
+@keyframes ripple{to{transform:scale(6);opacity:0}}
+::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--a) 35%,transparent);border-radius:99px}
+@media(max-width:1000px){#view .head{padding-right:30px}.head::before,.head::after{display:none}}
+@media(max-width:760px){body{padding:8px}main{margin-top:8px}#view>.bar{border-radius:18px}}
+/* temalar */
+:root{--g1:#6d5dfc;--g2:#14b8a6;--g3:#ec4899}
+:root[data-theme]{color-scheme:dark;--a-ink:#08101c;--text:#f1f3fb;--mute:#a0a8c0;--ok:#4ade80;--warn:#fbbf24;--bad:#fb7185}
+:root[data-theme=oled]{--bg:#000;--side:#0a0a0c;--surf:#121216;--hover:#1d1d24;--line:#2b2b35;--a:#e5e7eb;--g1:#333a55;--g2:#1f4a4a;--g3:#3b2148}
+:root[data-theme=synth]{--bg:#160a2b;--side:#1f0f3b;--surf:#2a154a;--hover:#3a1e63;--line:#4c2a7d;--a:#ff6ad5;--g1:#ff2fb3;--g2:#00d5ff;--g3:#ff9e2c}
+:root[data-theme=forest]{--bg:#07150f;--side:#0c1f16;--surf:#12291e;--hover:#1a3829;--line:#27503b;--a:#86efac;--g1:#16a34a;--g2:#0d9488;--g3:#a3e635}
+:root[data-theme=sunset]{--bg:#1c0e10;--side:#271416;--surf:#331a1c;--hover:#452325;--line:#613233;--a:#fdba74;--g1:#f97316;--g2:#e11d48;--g3:#facc15}
+:root[data-theme=light]{color-scheme:light;--bg:#eef1f9;--side:#fff;--surf:#fff;--hover:#e6eaf6;--line:#d5dcee;--text:#151b2c;--mute:#5b6785;--a:#4f46e5;--a-ink:#fff;--g1:#a5b4fc;--g2:#99f6e4;--g3:#fbcfe8}
+body::before{background:radial-gradient(35% 40% at 20% 20%,color-mix(in srgb,var(--g1) 40%,transparent),transparent),radial-gradient(30% 40% at 80% 25%,color-mix(in srgb,var(--g2) 35%,transparent),transparent),radial-gradient(40% 35% at 60% 85%,color-mix(in srgb,var(--g3) 28%,transparent),transparent)}
+/* yerleşim */
+#custom{margin-left:auto}#menu{display:none}
+.sw{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.sw button[aria-pressed=true]{border-color:var(--a);box-shadow:0 0 0 2px var(--a)}
+.sw i{width:14px;height:14px;border-radius:50%}
+.ord{display:flex;align-items:center;gap:6px;margin-top:6px}.ord span{flex:1}
+@media(min-width:761px){
+html[data-side=right] body{grid-template-columns:1fr 280px}html[data-side=right] aside{order:2}
+html[data-log=right] main{flex-direction:row}html[data-log=right] .scroll{min-width:0}html[data-log=right] #con{width:300px;margin:12px 12px 12px 0;overflow:auto}html[data-log=right] #con pre{height:calc(100vh - 110px)}}
+html[data-log=off] #con{display:none}
+
+html[data-cols="1"] .cols{grid-template-columns:1fr}
+@media(min-width:1200px){html[data-cols="3"] .cols{grid-template-columns:repeat(3,minmax(0,1fr))}}
+/* mobil */
+@media(max-width:760px){
+body{display:block;height:100dvh;padding:8px}
+main{height:100%;margin:0}
+aside{position:fixed;z-index:20;inset:8px auto 8px 8px;width:min(310px,86vw);overflow:auto;transform:translateX(-115%);transition:transform .3s;background:var(--side)}
+body.open aside{transform:none}
+#list{flex:none;max-height:45vh}
+#menu{display:inline-flex;position:fixed;z-index:30;right:18px;top:18px;background:var(--surf)}
+.scroll{padding:56px 10px 16px}
+.cols{grid-template-columns:minmax(0,1fr)}
+#view .head{padding:18px;min-height:0;flex-wrap:wrap}
+#view>.bar{flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;max-width:100%;width:100%}
+#view>.bar button{flex:none}
+button,.btn{height:42px}
+dialog .duo,dialog .trio{grid-template-columns:1fr}}
+body.onboard #menu{display:none}
+/* rötuş: efektler seçili temanın renklerini kullanır */
+.primary,.primary:not(:disabled):hover,.meter i{background-image:linear-gradient(110deg,color-mix(in srgb,var(--g1) 45%,#fff),color-mix(in srgb,var(--g2) 45%,#fff),color-mix(in srgb,var(--g3) 45%,#fff),color-mix(in srgb,var(--g1) 45%,#fff));background-size:250% 100%;color:#10142a}
+.head:has(.dot.running)::before{background:repeating-linear-gradient(#0000 0 3px,#0003 3px 4px),linear-gradient(120deg,var(--g1),var(--g2),var(--g3),var(--g1));background-size:auto,300% 100%;box-shadow:0 0 45px color-mix(in srgb,var(--g1) 60%,transparent)}
+aside,main{box-shadow:0 24px 60px #0005,inset 0 1px 0 color-mix(in srgb,#fff 10%,transparent)}
+.panel,#view .head{box-shadow:inset 0 1px 0 color-mix(in srgb,#fff 8%,transparent)}
+.panel:hover{transform:translateY(-3px)}
+.panel{transition:transform .25s,border-color .25s,box-shadow .25s}
+.panel h3{display:flex;align-items:center;gap:9px}
+.panel h3::before{content:"";width:4px;height:16px;border-radius:4px;background:linear-gradient(var(--g1),var(--g3))}
+body,aside,main,.panel,.vm,button,input,select{transition-property:background-color,border-color,color,transform,box-shadow;transition-duration:.25s}
+::selection{background:color-mix(in srgb,var(--a) 40%,transparent)}
+.res{margin-top:12px}.res p{display:flex;justify-content:space-between;gap:10px;font-size:13px}
+.res svg.spark{width:100%;height:40px;margin-top:4px;stroke:var(--a);stroke-width:2}
+.res.warn .meter i{background:var(--bad)}
+/* oran ve hizalama */
+#view{max-width:1240px;margin:0 auto;width:100%}
+#view .head{min-height:128px;padding:20px 190px 20px 24px;margin-bottom:14px;align-items:center}
+.head .osi.lg{width:64px;height:64px;border-radius:18px}
+.head h2{font-size:clamp(24px,2.4vw,32px)}
+.head::before{top:calc(50% - 46px);right:28px;width:132px;height:80px;border-width:5px;border-radius:10px}
+.head::after{top:calc(50% + 39px);right:69px;width:50px;height:6px}
+#view>.bar{order:0;position:static;margin:0 0 14px;padding:8px;gap:8px;width:100%;justify-content:flex-start;border-radius:16px;box-shadow:none}
+html[data-dock=bottom] #view>.bar{order:9;position:sticky;bottom:0;margin:14px 0 0;background:var(--surf)}
+.cols{gap:14px;align-items:start}
+.panel>header{min-height:48px;padding:6px 10px 6px 16px}
+.panel .body{padding:6px 16px 16px}
+.kv{grid-template-columns:96px minmax(0,1fr)}
+.ports span{padding:2px 9px;white-space:nowrap}
+@media(max-width:1000px){#view .head{padding-right:24px}}
+@media(max-width:760px){#view .head{padding:16px;min-height:0}.head .osi.lg{width:48px;height:48px}#view>.bar{overflow-x:auto;flex-wrap:nowrap}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style><body class="__ONBOARD__">
 <aside>
 <div class="brand"><span class="mark"></span>ZeroVM</div>
@@ -450,11 +615,13 @@ dialog .bar{justify-content:flex-end;margin:22px 0 0}
 <nav class="foot">
  <div class="lbl">Yedekten geri yükle</div>
  <div class="restore"><select id="bk" aria-label="Yedek"></select><button onclick="restoreBk()" data-i="undo">Yükle</button></div>
+ <details><summary>Araçlar</summary>
  <button class="nav" data-i="folder" onclick="act('open_home')">ZeroVM klasörü</button>
  <button class="nav" data-i="up" onclick="act('fetch_icons')">Logoları indir</button>
  <button class="nav" data-i="disc" onclick="act('open_icons')">Logo klasörü</button>
  <button class="nav" data-i="trash" onclick="ask('Tüm logolar silinecek (harf rozetine dönülür).')&&act('delete_icons')">Logoları sil</button>
  <button class="nav" data-i="chart" onclick="act('stats')">Kaynak kullanımı</button>
+ </details>
  <button class="nav" data-i="sliders" onclick="appSettings()">Ayarlar</button>
  <button class="nav danger" data-i="trash" onclick="ask('ZeroVM klasöründeki her şey silinecek: sistemler, diskler, anlık görüntüler, paylaşılan dosyalar, yedekler ve logolar!')&&act('uninstall')">Tamamen kaldır</button>
  <button class="nav" data-i="power" onclick="act('quit')">Çıkış</button>
@@ -480,6 +647,8 @@ const EN_JS={"Temizle": "Clear","Bilgisayarı Yeniden Başlat": "Restart Compute
 "Ses Kartı": "Sound Card",
 "Ek QEMU Argümanları": "Extra QEMU Arguments",
 "Mimari": "Architecture",
+"İşlemci": "Processor",
+"Bit": "Bits",
 "Linux & BSD (ARM64)": "Linux & BSD (ARM64)",
 "Windows 11 (ARM64)": "Windows 11 (ARM64)",
 "Akıcı (yerel ARM64 KVM)": "Smooth (native ARM64 KVM)",
@@ -520,10 +689,10 @@ const P={
  disc:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/>',drive:'<rect x="3" y="14" width="18" height="6" rx="2"/><path d="M3 14l3-9h12l3 9M7 17h.01"/>'};
 const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 const LG={macos:['#8a93a6','M'],windows:['#2d7fd3','W'],android:['#3ddc84','A'],ios:['#111827','iOS'],ubuntu:['#e2622a','U'],ubuntus:['#e2622a','U'],kubuntu:['#2f8fd0','K'],xubuntu:['#4a6fd8','X'],
- mint:['#6bb34a','M'],zorin:['#2f9fd8','Z'],debian:['#c2335a','D'],fedora:['#3c6eb4','F'],arch:['#2a9ad4','A'],cachy:['#2fb5a0','C'],manjaro:['#35b57a','M'],
+ mint:['#6bb34a','M'],zorin:['#2f9fd8','Z'],debian:['#c2335a','D'],fedora:['#3c6eb4','F'],arch:['#2a9ad4','A'],antix:['#c0392b','aX'],cachy:['#2fb5a0','C'],manjaro:['#35b57a','M'],
  gentoo:['#7a6bb8','G'],nixos:['#5277c3','N'],kali:['#3a6ea5','K'],tails:['#8a63d2','T'],suse:['#4fae3c','S'],mx:['#6b7686','MX'],alma:['#2f8f9d','A'],
  rocky:['#10b981','R'],centos:['#9a52c0','C'],slack:['#5c6aa0','S'],alpine:['#2377bd','A'],zima:['#3b82f6','Z'],freebsd:['#c4343c','F'],openbsd:['#d9a21b','O'],netbsd:['#e67e22','N']};
-const osi=(id,name,fam,cls='',inner='')=>{const k=String(id).replace(/_klon\d+$/,'').replace(/_arm64$/,'').replace(/^[a-z]+_/,'');
+const osi=(id,name,fam,cls='',inner='')=>{const k=String(id).replace(/_klon\d+$/,'').replace(/_(arm64|armv7|i386)$/,'').replace(/^[a-z]+_/,'');
  const [c,t]=(fam==='macos'||fam==='windows'||fam==='android'||fam==='ios'?LG[fam]:fam==='custom'?null:LG[k])||['#7b8494',String(name||'?').trim().charAt(0).toUpperCase()];
  const ik=fam==='macos'||fam==='windows'||fam==='android'||fam==='ios'?fam:k,img=(S.icons||[]).includes(ik)?`<img src="/icon?token=${T}&key=${encodeURIComponent(ik)}&v=${S.iconv||0}" alt="" onload="this.parentNode.classList.add('has')" onerror="this.remove()">`:'';
  return `<span class="osi ${cls}" style="--c:${c}">${esc(t)}${img}${inner}</span>`};
@@ -580,7 +749,7 @@ function draw0(){
  <div class="bar">${sb('web','Başlat','primary','play')}${v.family==='ios'?sb('rdp','Safe Mode','','monitor'):sb('rdp','RDP / VNC','','monitor')}${b('stop','Kapat','','stop')}${b('restart','Yeniden başlat','','refresh')}${v.family==='ios'?'':(v.state==='paused'?b('unpause','Devam ettir','','play'):b('pause','Duraklat','','pause'))}<span class="sp"></span>
  <button class="ghost danger" onclick="ask('Zorla kapatmak veri kaybettirebilir.')&&act('kill')">${ic('power')}Zorla kapat</button></div>
  <div class="cols">
- ${panel('Donanım',`<button class="ghost" onclick="settings()">${ic('sliders')}Ayarlar</button>`,`<dl class="kv"><dt>Mimari</dt><dd>${esc(v.arch||'x86_64')}${(v.arch&&S.host?.arch&&v.arch!==S.host.arch)?` <small style="color:#f59e0b">(${t('Çapraz mimari (yavaş TCG modu)')})</small>`:''}</dd><dt>Bellek</dt><dd>${c.ram_gb} GB</dd><dt>İşlemci</dt><dd>${c.cpu_cores} çekirdek</dd><dt>Disk</dt><dd>${v.size} GB kullanılıyor, ${c.disk_gb} GB ayrıldı</dd><dt>QEMU Donanım</dt><dd class="mono">${esc(v.hw_summary||t('Varsayılan'))}</dd><dt>Ağ Erişimi</dt><dd class="mono">${c.lan_access?`${t('Yerel Ağ')}: <code>http://${esc(S.host?.lan_ip||'127.0.0.1')}:${c.web_port}</code>`:t('Yalnızca Localhost (127.0.0.1)')}</dd><dt>Portlar</dt><dd class="ports"><span>Web <code>${c.web_port}</code></span><span>RDP <code>${c.rdp_port}</code></span><span>VNC <code>${c.vnc_port}</code></span></dd><dt>Yönlendirme</dt><dd class="mono">${esc(c.extra_ports||'yok')}</dd><dt>Not</dt><dd>${esc(c.notes||'yok')}</dd></dl>`)}
+ ${panel('Donanım',`<button class="ghost" onclick="settings()">${ic('sliders')}Ayarlar</button>`,`<dl class="kv"><dt>Mimari</dt><dd>${esc(v.arch||'x86_64')}${(v.arch&&S.host?.arch&&v.arch!==S.host.arch&&!(v.arch==='i386'&&S.host.arch==='x86_64'))?` <small style="color:#f59e0b">(${t('Çapraz mimari (yavaş TCG modu)')})</small>`:''}</dd><dt>Bellek</dt><dd>${c.ram_gb} GB</dd><dt>İşlemci</dt><dd>${c.cpu_cores} çekirdek</dd><dt>Disk</dt><dd>${v.size} GB kullanılıyor, ${c.disk_gb} GB ayrıldı</dd><dt>QEMU Donanım</dt><dd class="mono">${esc(v.hw_summary||t('Varsayılan'))}</dd><dt>Ağ Erişimi</dt><dd class="mono">${c.lan_access?`${t('Yerel Ağ')}: <code>http://${esc(S.host?.lan_ip||'127.0.0.1')}:${c.web_port}</code>`:t('Yalnızca Localhost (127.0.0.1)')}</dd><dt>Portlar</dt><dd class="ports"><span>Web <code>${c.web_port}</code></span><span>RDP <code>${c.rdp_port}</code></span><span>VNC <code>${c.vnc_port}</code></span></dd><dt>Yönlendirme</dt><dd class="mono">${esc(c.extra_ports||'yok')}</dd><dt>Not</dt><dd>${esc(c.notes||'yok')}</dd></dl>`)}
  ${panel('Anlık görüntüler',`<button class="ghost" onclick="named('snap_take','Anlık görüntü adı',new Date().toLocaleDateString(LANG))">${ic('camera')}Görüntü al</button>`,snaps)}
  ${panel('Dosya paylaşımı',`<button class="ghost" onclick="act('open_shared')">${ic('folder')}Klasörü aç</button>`,`${files}<div class="drop">Dosyaları buraya bırakın<br><label class="btn">${ic('up')}Dosya seç<input type="file" multiple onchange="upload(this.files)"></label></div><small class="help">${esc(v.help)}</small>`,'id="drop"')}
  </div>
@@ -611,21 +780,102 @@ function startVM(action){const v=S.vms.find(x=>x.id===sel);if(!v||v.family==='io
  x=>act(action,{lan_access:x.net_mode==='lan'}),'Başlat')}
 function newVM(){const F={macos:'macOS',windows:'Windows',linux:'Linux',bsd:'BSD',android:'Android',ios:'iOS'};
  const st=S.app_settings||{};
+ const AR={x8632:'i386',x8664:'x86_64',arm32:'arm32',arm64:'arm64'};
  const fams=Object.entries(F).filter(([k])=>S.catalog.some(i=>i.family===k));
  const opts=(k,a)=>S.catalog.filter(i=>i.family===k&&(i.arch||'x86_64')===a).map(i=>`<option value="${i.key}">${esc(i.name)}</option>`).join('');
- form('Yeni sistem',duo(`<label>Platform<select name="family">${fams.map(([k,t])=>`<option value="${k}">${t}</option>`).join('')}<option value="custom">Özel ISO</option></select></label>`,`<label>Mimari<select name="arch"><option value="x86_64" ${(S.host?.arch||'x86_64')==='x86_64'?'selected':''}>x86_64</option><option value="arm64" ${S.host?.arch==='arm64'?'selected':''}>ARM64 (aarch64)</option></select></label>`)+`
+ form('Yeni sistem',duo(`<label>Platform<select name="family">${fams.map(([k,t])=>`<option value="${k}">${t}</option>`).join('')}<option value="custom">Özel ISO</option></select></label>`,duo(`<label>İşlemci<select name="cpu"><option value="x86">x86</option><option value="arm" ${S.host?.arch==='arm64'?'selected':''}>ARM</option></select></label>`,`<label>Bit<select name="bits"><option value="64">64-bit</option><option value="32">32-bit</option></select></label>`))+`
  <div id="nv-arch-warn" hidden style="margin:6px 0 8px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.4);color:#f59e0b;font-size:12px"></div>
  <div id="nv-std"><label>Sürüm<div class="pick"><span id="nv-ic"></span><select name="os"></select></div></label></div>
  <div id="nv-custom" hidden>${inp('name','Sistem adı')+inp('url','ISO bağlantısı (URL)')}</div>`+
  `<label>Kurulum Dizini (isteğe bağlı)<div style="display:flex;gap:8px;margin-top:4px"><input id="nv-dir" name="storage_dir" placeholder="Varsayılan" style="flex:1;margin:0"><button type="button" onclick="pickHome('nv-dir',false)">${ic('folder')}Klasör Seç...</button></div></label>`+
  trio(inp('ram_gb','RAM (GB)',st.default_ram||Math.max(2,Math.min(8,S.host.ram>>1))),inp('cpu_cores','CPU',st.default_cpu||Math.max(1,Math.min(4,S.host.cpu>>1))),inp('disk_gb','Disk (GB)',64))+qemuHwFields({}),
- x=>act('create',{...x,os:x.family==='custom'?'custom':x.os}),'Oluştur');
- const d=$('dlg'),fam=d.querySelector('[name=family]'),arch=d.querySelector('[name=arch]'),os=d.querySelector('[name=os]'),disk=d.querySelector('[name=disk_gb]');
- const sync=()=>{const i=S.catalog.find(c=>c.key===os.value);if(i){disk.value=i.disk;$('nv-ic').innerHTML=osi(i.id,i.name,i.family);for(const k of ['disk_type','vga','boot_mode']){const el=d.querySelector(`[name=${k}]`);if(el)el.value=i[k]||''}}};
- const refreshList=()=>{const c=fam.value==='custom';$('nv-std').hidden=c;$('nv-custom').hidden=!c;const aw=$('nv-arch-warn'),ha=S.host?.arch||'x86_64';const cross=arch.value!==ha;aw.hidden=!cross;if(cross)aw.textContent='⚠️ '+t('Çapraz mimari emülasyonu: Seçilen mimari ana sistemden farklı olduğu için KVM olmadan (TCG) YAVAŞ çalışacaktır.');const aOpts=[...arch.options];if(c){aOpts.forEach(o=>o.disabled=false);for(const k of ['disk_type','vga','boot_mode']){const el=d.querySelector(`[name=${k}]`);if(el)el.value=''}return}aOpts.forEach(o=>{o.disabled=!S.catalog.some(i=>i.family===fam.value&&(i.arch||'x86_64')===o.value)});if(arch.selectedOptions[0]?.disabled){const ok=aOpts.find(o=>!o.disabled);if(ok)arch.value=ok.value}os.innerHTML=opts(fam.value,arch.value);sync()};
- fam.onchange=refreshList;arch.onchange=refreshList;os.onchange=sync;refreshList()}
+ x=>act('create',{...x,arch:AR[x.cpu+x.bits],os:x.family==='custom'?'custom':x.os}),'Oluştur');
+ const d=$('dlg'),fam=d.querySelector('[name=family]'),cpu=d.querySelector('[name=cpu]'),bits=d.querySelector('[name=bits]'),os=d.querySelector('[name=os]'),disk=d.querySelector('[name=disk_gb]');
+ const ram=d.querySelector('[name=ram_gb]'),cores=d.querySelector('[name=cpu_cores]'),ram0=ram.value,cores0=cores.value;
+ const limit=i=>{ram.value=i&&i.max_ram?Math.min(ram0,i.max_ram):ram0;cores.value=i&&i.max_cpu?Math.min(cores0,i.max_cpu):cores0};
+ const sync=()=>{const i=S.catalog.find(c=>c.key===os.value);if(i){limit(i);disk.value=i.disk;$('nv-ic').innerHTML=osi(i.id,i.name,i.family);for(const k of ['disk_type','vga','boot_mode']){const el=d.querySelector(`[name=${k}]`);if(el)el.value=i[k]||''}}};
+ const arch=()=>AR[cpu.value+bits.value];
+ const refreshList=()=>{const c=fam.value==='custom';$('nv-std').hidden=c;$('nv-custom').hidden=!c;
+  const has=a=>c||S.catalog.some(i=>i.family===fam.value&&(i.arch||'x86_64')===a);
+  [...cpu.options].forEach(o=>o.disabled=!has(AR[o.value+'32'])&&!has(AR[o.value+'64']));
+  if(cpu.selectedOptions[0]?.disabled)cpu.value=[...cpu.options].find(o=>!o.disabled)?.value||'x86';
+  [...bits.options].forEach(o=>o.disabled=!has(AR[cpu.value+o.value]));
+  if(bits.selectedOptions[0]?.disabled)bits.value=[...bits.options].find(o=>!o.disabled)?.value||'64';
+  const aw=$('nv-arch-warn'),ha=S.host?.arch||'x86_64',cross=arch()!==ha&&!(arch()==='i386'&&ha==='x86_64');aw.hidden=!cross;if(cross)aw.textContent='⚠️ '+t('Çapraz mimari emülasyonu: Seçilen mimari ana sistemden farklı olduğu için KVM olmadan (TCG) YAVAŞ çalışacaktır.');
+  if(c){limit({max_ram:{i386:4,arm32:2}[arch()]});for(const k of ['disk_type','vga','boot_mode']){const el=d.querySelector(`[name=${k}]`);if(el)el.value=''}return}
+  os.innerHTML=opts(fam.value,arch());sync()};
+ fam.onchange=refreshList;cpu.onchange=refreshList;bits.onchange=refreshList;os.onchange=sync;refreshList()}
 let _pt=null;async function poll(){try{S=await api('/api/state');draw()}catch(e){}clearTimeout(_pt);_pt=setTimeout(poll,S.busy?700:3000)}poll();
-</script></html>"""
+</script>
+<script>
+/* imleç ışığı + sistem değişince giriş animasyonu */
+(()=>{const view=document.getElementById('view');let last='',timer;
+document.addEventListener('pointermove',e=>{const p=e.target.closest&&e.target.closest('.panel');if(!p)return;const r=p.getBoundingClientRect();p.style.setProperty('--x',e.clientX-r.left+'px');p.style.setProperty('--y',e.clientY-r.top+'px')});
+new MutationObserver(()=>{const name=view.querySelector('h2')?.textContent||'';if(name===last)return;last=name;view.classList.add('enter');clearTimeout(timer);timer=setTimeout(()=>view.classList.remove('enter'),900)}).observe(view,{childList:true})})();
+</script>
+<script>
+/* sistem rengi, disk çubuğu, tıklama halkası */
+(()=>{const view=document.getElementById('view');
+const deco=()=>{const head=view.querySelector('.head'),os=head&&head.querySelector('.osi');
+if(os)head.style.setProperty('--os',getComputedStyle(os).getPropertyValue('--c'));
+view.querySelectorAll('.kv dt').forEach(dt=>{const dd=dt.nextElementSibling;if(dt.textContent!=='Disk'||!dd||dd.querySelector('.meter'))return;
+const n=dd.textContent.match(/[0-9]+([.,][0-9]+)?/g);if(!n||n.length<2)return;
+const pct=Math.min(100,parseFloat(n[0].replace(',','.'))/parseFloat(n[1])*100||0);
+const m=document.createElement('div'),i=document.createElement('i');m.className='meter';i.style.width=pct+'%';if(!view.classList.contains('enter'))i.style.animation='none';m.append(i);dd.append(m)})};
+new MutationObserver(deco).observe(view,{childList:true});deco();
+document.addEventListener('click',e=>{if(!e.clientX||!e.target.closest('button,.vm'))return;const r=document.createElement('span');r.className='ripple';r.style.left=e.clientX+'px';r.style.top=e.clientY+'px';(e.target.closest('dialog')||document.body).append(r);setTimeout(()=>r.remove(),600)},true)})();
+</script>
+<script>
+/* tema + yerleşim; port her açılışta değiştiği için seçimler çerezde saklanır */
+(()=>{const en='__LANG__'==='en',T=(a,b)=>en?b:a,root=document.documentElement,view=document.getElementById('view');
+let P={theme:'',side:'left',dock:'top',log:'bottom',cols:'auto',order:[]};
+try{const c=document.cookie.match(/(?:^|; )zvui=([^;]*)/);if(c)Object.assign(P,JSON.parse(decodeURIComponent(c[1])))}catch(e){}
+const panels=()=>[...view.querySelectorAll('.cols .panel')],name=p=>p.querySelector('h3')?.textContent||'';
+const order=()=>panels().forEach(p=>{const i=P.order.indexOf(name(p));p.style.order=i<0?99:i});
+const apply=()=>{P.theme?root.dataset.theme=P.theme:delete root.dataset.theme;for(const k of ['side','dock','log','cols'])root.dataset[k]=P[k];order();
+document.cookie='zvui='+encodeURIComponent(JSON.stringify(P))+';max-age=31536000;path=/;SameSite=Strict'};
+const themes=[['',T('Otomatik','Auto'),'#5eead4'],['oled',T('Siyah','Black'),'#777'],['synth','Synthwave','#ff6ad5'],['forest',T('Orman','Forest'),'#86efac'],['sunset',T('Gün batımı','Sunset'),'#fdba74'],['light',T('Açık','Light'),'#4f46e5']];
+const groups=[['theme',T('Tema','Theme'),themes],['side',T('Kenar çubuğu','Sidebar'),[['left',T('Solda','Left')],['right',T('Sağda','Right')]]],['dock',T('Düğme çubuğu','Action bar'),[['top',T('Üstte','Top')],['bottom',T('Altta','Bottom')]]],['log',T('Günlük','Log'),[['bottom',T('Altta','Bottom')],['right',T('Sağda','Right')],['off',T('Gizli','Hidden')]]],['cols',T('Panel sütunu','Panel columns'),[['auto',T('Otomatik','Auto')],['1','1'],['3','3']]]];
+const d=document.createElement('dialog');document.body.append(d);
+const el=(tag,text,parent,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;parent.append(e);return e};
+const render=()=>{d.textContent='';el('h3',T('Görünüm','Appearance'),d);const f=el('form','',d);f.method='dialog';
+for(const [k,label,opts] of groups){el('label',label,f);const row=el('div','',f,'sw');for(const [v,text,color] of opts){const b=el('button',text,row);b.type='button';b.setAttribute('aria-pressed',P[k]===v);if(color)el('i','',b).style.background=color;b.onclick=()=>{P[k]=v;apply();render()}}}
+const names=panels().map(name).sort((a,b)=>(P.order.indexOf(a)+1||99)-(P.order.indexOf(b)+1||99));
+if(names.length)el('label',T('Panel sırası','Panel order'),f);
+names.forEach((n,i)=>{const row=el('div','',f,'ord');el('span',n,row);for(const [sym,step] of [['↑',-1],['↓',1]]){const b=el('button',sym,row);b.type='button';b.disabled=!names[i+step];b.onclick=()=>{[names[i],names[i+step]]=[names[i+step],names[i]];P.order=names;apply();render()}}});
+const bar=el('div','',f,'bar');const reset=el('button',T('Sıfırla','Reset'),bar);reset.type='button';reset.onclick=()=>{P={theme:'',side:'left',dock:'top',log:'bottom',cols:'auto',order:[]};apply();render()};el('button',T('Tamam','Done'),bar,'primary')};
+const c=el('button','🎨',document.querySelector('.brand'),'ico');c.id='custom';c.title=c.ariaLabel=T('Görünüm','Appearance');c.onclick=()=>{document.body.classList.remove('open');render();d.showModal()};
+const m=el('button','☰',document.body,'ico');m.id='menu';m.ariaLabel=T('Menü','Menu');
+document.addEventListener('click',e=>{if(e.target===m)document.body.classList.toggle('open');else if(e.target.closest('.vm')||!e.target.closest('aside,dialog'))document.body.classList.remove('open')},true);
+new MutationObserver(order).observe(view,{childList:true});apply()})();
+</script>
+<script>
+/* canlı kaynak izleme */
+(()=>{const en='__LANG__'==='en',L=(a,b)=>en?b:a,d=document.createElement('dialog'),hist={};let timer;document.body.append(d);
+const add=(tag,text,parent,cls)=>{const e=document.createElement(tag);e.textContent=text||'';if(cls)e.className=cls;parent.append(e);return e};
+const block=(box,label,value,pct)=>{const b=add('div','',box,'res'+(pct>90?' warn':''));const p=add('p','',b);add('span',label,p);add('span',value,p);add('i','',add('div','',b,'meter')).style.cssText='animation:none;width:'+Math.min(100,pct)+'%';return b};
+const spark=(b,a)=>{const n='http://www.w3.org/2000/svg',v=document.createElementNS(n,'svg'),l=document.createElementNS(n,'polyline');v.setAttribute('class','spark');v.setAttribute('viewBox','0 0 290 40');v.setAttribute('preserveAspectRatio','none');l.setAttribute('points',a.map((y,i)=>i*10+','+(38-Math.min(100,y)*.36)).join(' '));v.append(l);b.append(v)};
+const tick=async()=>{let x;try{x=await api('/api/stats')}catch(e){x=null}if(!d.open)return;
+const box=d.querySelector('.live');box.textContent='';
+if(!x)add('p',L('Veri alınamadı. ZeroVM çalışıyor mu kontrol edin.','No data. Check that ZeroVM is running.'),box);
+else{const running=S.vms.filter(v=>v.state==='running'),alloc=running.reduce((t,v)=>t+(+v.cfg.ram_gb||0),0);
+block(box,L('Ayrılan RAM','Allocated RAM'),alloc+' / '+Math.round(x.ram)+' GB',alloc/x.ram*100);
+block(box,L('Veri diski','Data disk'),Math.round(x.disk_used)+' / '+Math.round(x.disk_total)+' GB',x.disk_used/x.disk_total*100);
+if(!x.ok)add('p',L('Docker istatistikleri okunamadı.','Could not read Docker stats.'),box,'res');
+else if(!x.rows.length)add('p',L('Çalışan konteyner yok.','No running containers.'),box,'res');
+for(const r of x.rows){const h=hist[r.name]=[...(hist[r.name]||[]),r.cpu].slice(-30);spark(block(box,r.name+' ('+r.mem+')','CPU '+r.cpu.toFixed(0)+'%',r.cpu),h)}}
+timer=setTimeout(tick,3000)};
+const open=()=>{if(d.open)return;d.textContent='';add('h3',L('Kaynak izleme','Resource monitor'),d);const f=add('form','',d);f.method='dialog';add('div',L('Yükleniyor...','Loading...'),f,'live res');add('button',L('Kapat','Close'),add('div','',f,'bar'),'primary');d.showModal();clearTimeout(timer);tick()};
+d.addEventListener('close',()=>clearTimeout(timer));
+const old=document.querySelector('.foot [data-i=chart]');if(old){old.onclick=open}
+/* kısayollar: / ara, N yeni sistem, K kaynaklar */
+document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||document.querySelector('dialog[open]')||document.body.classList.contains('onboard')||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;
+const k=e.key.toLowerCase();if(k==='/'){e.preventDefault();document.getElementById('q').focus()}else if(k==='n'){e.preventDefault();newVM()}else if(k==='k'){e.preventDefault();open()}})})();
+</script>
+
+
+
+</html>"""
 
 
 TOKEN = secrets.token_urlsafe(24)
@@ -804,8 +1054,8 @@ def get_state():
                 "path": vm["path"], "cfg": vm["config"], "hw_summary": format_qemu_hw_summary(vm["config"], vm),
                 "snapshots": list_snapshots(vm), "help": shared_help(vm),
                 "files": sorted(n for n in os.listdir(shared) if os.path.isfile(os.path.join(shared, n))),
-                "state": vm_state(docker, vm) if (is_ios_vm(vm) or is_wsl_qemu_vm(vm)) else (container_state(docker, get_container_name(vm)) if shutil.which("docker") else "")})
-        catalog = [{"key": k, "id": get_vm_id(i), "name": i["name"], "family": i["family"], "arch": get_vm_arch(i), "disk": i["default_disk"],
+                "state": vm_state(docker, vm) if (is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm)) else (container_state(docker, get_container_name(vm)) if shutil.which("docker") else "")})
+        catalog = [{"key": k, "id": get_vm_id(i), "name": i["name"], "family": i["family"], "arch": get_vm_arch(i), "disk": i["default_disk"], "max_ram": hw_caps(i)[0], "max_cpu": hw_caps(i)[1],
                     "disk_type": i.get("disk_type", ""), "vga": i.get("vga", ""), "boot_mode": i.get("boot_mode", "")}
                    for k, i in OS_CATALOG.items() if not is_vm_installed(i)]
     backups = sorted(f for f in os.listdir(core.BACKUP_ROOT) if f.endswith(".tar")) if os.path.isdir(core.BACKUP_ROOT) else []
@@ -844,9 +1094,9 @@ def create_vm(docker, data):
     cpu, ram = get_host_specs()
     if data["os"] == "custom":
         url = data.get("url", "").strip()
-        arch = "arm64" if data.get("arch") == "arm64" else "x86_64"
+        arch = data.get("arch") if data.get("arch") in ("arm64", "i386", "arm32") else "x86_64"
         item = {"family": "custom", "arch": arch, "name": data.get("name", "").strip(), "version": url,
-                "image": "qemux/qemu-arm:latest" if arch == "arm64" else "qemux/qemu:latest", "default_disk": 32}
+                "image": image_for_arch(arch), "default_disk": 32}
         if not item["name"] or not url.startswith(("http://", "https://")):
             raise ValueError(tr('Özel kurulum için ad ve HTTP(S) bağlantısı gerekli.'))
     else:
@@ -870,7 +1120,7 @@ def create_vm(docker, data):
 
 
 def start_vm(docker, item, cfg, choice):
-    if is_ios_vm(item) or is_wsl_qemu_vm(item):
+    if is_arm32(item) or is_ios_vm(item) or is_wsl_qemu_vm(item):
         launch_container(False, item, cfg, conn_choice=choice, capture_errors=True)
         return
     if not ensure_docker(docker):
@@ -1070,6 +1320,27 @@ def do_action(action, vm_id, data):
         raise ValueError(tr('Bilinmeyen işlem.'))
 
 
+def live_stats():
+    """Çalışan konteynerlerin CPU/RAM kullanımı ve veri diskinin doluluğu."""
+    cpu, ram = get_host_specs()
+    rows = []
+    try:
+        res = subprocess.run(docker_cmd() + ["stats", "--no-stream", "--format", "{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}"],
+                             capture_output=True, text=True, timeout=15,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for line in res.stdout.splitlines():
+            parts = line.split("|")
+            if len(parts) == 3 and parts[0].startswith("zerovm-"):
+                rows.append({"name": parts[0][7:], "cpu": float(parts[1].rstrip("%") or 0) / max(cpu, 1),
+                             "mem": parts[2]})
+        ok = res.returncode == 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        ok = False
+    disk = shutil.disk_usage(core.HOME_DIR if os.path.isdir(core.HOME_DIR) else os.path.expanduser("~"))
+    return {"ok": ok, "rows": rows, "cpu": cpu, "ram": ram,
+            "disk_used": disk.used / 1024**3, "disk_total": disk.total / 1024**3}
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -1100,6 +1371,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, html.encode(), "text/html; charset=utf-8")
             if url.path == "/api/state":
                 return self.reply(200, get_state())
+            if url.path == "/api/stats":
+                return self.reply(200, live_stats())
             if url.path == "/icon":
                 path = find_icon(query.get("key", ""))
                 if not path:
