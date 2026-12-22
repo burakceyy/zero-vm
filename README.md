@@ -7,7 +7,7 @@
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](#legal-notes)
 [![Python](https://img.shields.io/badge/python-3.8%2B-3776AB?logo=python&logoColor=white)](#requirements)
 [![Hosts](https://img.shields.io/badge/hosts-Linux%20%7C%20Windows%20%7C%20macOS-success)](#requirements)
-[![Guests](https://img.shields.io/badge/guests-59%20systems-orange)](#supported-systems)
+[![Guests](https://img.shields.io/badge/guests-87%20systems-orange)](#supported-systems)
 [![Dependencies](https://img.shields.io/badge/third--party%20packages-none-lightgrey)](#features)
 
 **Languages:** English (this page) · [Türkçe](#türkçe)
@@ -59,11 +59,13 @@ It ships as **three files** (`zerovm_core.py`, `zerovm.py`, `zerovm_gui.py`) tha
 
 **Systems**
 
-- 🧩 **One-click installs of 59 operating systems** (macOS, Windows, Linux, BSD, Android, iOS — both x86-64 and ARM64), plus any `.iso`, `.qcow2` or `.img` you can link to.
+- 🧩 **87 operating systems in the catalog** (macOS, Windows, Linux, BSD, Android, iOS; x86 and ARM, 32 and 64-bit), plus any `.iso`, `.qcow2` or `.img` you can link to.
+- 🕰️ **Retro and legacy guests**: Windows 95 to Server 2008 R2, macOS High Sierra to Catalina, and 32-bit x86 / ARM systems.
 - 🍎 **Native macOS on Intel Macs**: installed macOS guests run directly under QEMU with Hypervisor.framework (`-accel hvf`) and a local noVNC/websockify server. If HVF/QEMU is missing, the disk is not installed yet or the native start fails, ZeroVM falls back to the Docker image.
 - 🤖 **Android with real KVM acceleration** on Windows through WSL2 (`/dev/kvm` + QEMU + noVNC), with validated ISO downloads and mirrors.
 - 📱 **iOS / iPadOS** in a native GPU window through [`vphone-windows`](https://github.com/atomsprout/vphone-windows), [`vphone-linux`](https://github.com/YahiaAngelo/vphone-linux) and [`qemu-ios`](https://github.com/mada-02/iOS-Emulator), including a *Safe Mode*.
 - 🪟 **Windows 7 legacy compatibility**: Windows 7 Ultimate automatically uses `DISK_TYPE=ide`, `BOOT_MODE=windows_legacy` and `VERSION=7u`, which avoids missing CD/DVD/USB 3.0 driver errors during setup.
+- 🧠 **Sensible limits for old systems**: 32-bit and legacy guests start with capped RAM and CPU defaults so they are not handed more than they can use.
 
 **Management**
 
@@ -73,29 +75,33 @@ It ships as **three files** (`zerovm_core.py`, `zerovm.py`, `zerovm_gui.py`) tha
 - 📂 **Shared folder** between host and guest, with drag-and-drop upload and download in the GUI.
 - 🔌 **Connection choices**: noVNC in the browser, RDP for Windows guests, or a local VNC client.
 - 🔀 **Automatic port selection**: ports already in use are skipped, so several systems can run side by side.
-- 📊 **Resource usage** (CPU and RAM per running system), container logs and image updates.
+- 📊 **Live resource monitor** (allocated RAM, data disk usage, per-container CPU graph), container logs and image updates.
 - 🧹 **Full uninstall** that removes containers, images, disks and every ZeroVM file.
 
 **Setup and interface**
 
 - 👋 **First-launch Welcome & Setup Wizard**: detects OS, CPU, RAM, GPU and virtualization/KVM, shows a dependency checklist (`✓` / `✗`), tells you which VMs will run smoothly on your hardware, lets you pick the ZeroVM folder with a native folder picker, shows live download progress bars and installs missing dependencies in a single flow (one UAC prompt on Windows; at most one reboot request, never asked again afterwards).
 - 🛠️ **Automatic environment setup**: Docker, WSL2 + Ubuntu-22.04 + QEMU/OVMF/noVNC (Windows), required Linux packages (Ubuntu/Debian/Arch/Fedora/openSUSE/Alpine/Gentoo/NixOS), and Homebrew `qemu`, `novnc`, `websockify`, `freerdp` plus Docker Desktop (macOS).
-- 🎨 **Light and dark theme** that follows your system, and a **bilingual interface** (English / Türkçe) you can switch at any time.
+- 🎨 **Refreshed, responsive web interface**: six themes, movable sidebar, action bar and log, panel order and column count, keyboard shortcuts and a mobile-width layout.
+- 🌍 **Bilingual interface** (English / Türkçe) you can switch at any time.
 - 🧪 **No third-party Python packages**: only the standard library.
 
 ## Supported systems
 
 | Family | Versions |
 | --- | --- |
-| **macOS** | Sequoia (15), Sonoma (14), Ventura (13), Monterey (12), Big Sur (11) |
-| **Windows** | Windows 11 Pro (x86-64 & ARM64), Windows 10 Pro (ARM64), Windows 10 Pro, Windows 10 LTSC, Windows 8.1 Pro, Windows 7 Ultimate |
-| **Linux** (23 x86-64 + 10 ARM64) | Ubuntu Desktop/Server, Kubuntu, Xubuntu, Linux Mint, Zorin OS, Debian, Fedora, Arch Linux, CachyOS, Manjaro, Gentoo, NixOS, Kali Linux, Tails, openSUSE, MX Linux, AlmaLinux, Rocky Linux, CentOS, Slackware, Alpine Linux, ZimaOS (ARM64 via `qemux/qemu-arm`) |
-| **BSD** | FreeBSD 15.1 (x86_64 & ARM64), OpenBSD 8.0 (x86_64 & ARM64), NetBSD 11.1 (x86_64) |
-| **Android** | Bliss OS 16 (Android 13), Bliss OS 15 (Android 12L), Bliss OS 14 (Android 11), Android-x86 9.0 (Pie), Android-x86 8.1 (Oreo) |
+| **macOS** | Tahoe (26, experimental), Sequoia (15), Sonoma (14), Ventura (13), Monterey (12), Big Sur (11); experimental: Catalina (10.15), Mojave (10.14), High Sierra (10.13) |
+| **Windows 64-bit** | 11 Pro (x86-64 & ARM64), 10 Pro (x86-64 & ARM64), 10 LTSC, 8.1 Pro, 7 Ultimate, Vista Ultimate, XP Professional x64, Server 2008 R2, Server 2003 R2 |
+| **Windows 32-bit** | 10 22H2, 8.1, 8, 7 Ultimate, Server 2003 R2, XP Professional, 2000 Professional, ME, 98, 95 |
+| **Linux** (39) | **x86-64 (23):** Ubuntu Desktop/Server, Kubuntu, Xubuntu, Linux Mint, Zorin OS, Debian, Fedora, Arch Linux, CachyOS, Manjaro, Gentoo, NixOS, Kali Linux, Tails, openSUSE, MX Linux, AlmaLinux, Rocky Linux, CentOS, Slackware, Alpine, ZimaOS<br/>**ARM64 (10):** Ubuntu Desktop/Server, Debian, Fedora, Arch, Kali, openSUSE, AlmaLinux, Rocky, Alpine<br/>**x86 32-bit (4):** Alpine 3.24, Debian 12, Slackware 15.0, antiX 23.2<br/>**ARM 32-bit (2, experimental):** Alpine 3.24, Debian 12 |
+| **BSD** | FreeBSD 15.1 (x86-64 & ARM64), OpenBSD 8.0 (x86-64 & ARM64), NetBSD 11.1 (x86-64); 32-bit x86: FreeBSD 14.4, OpenBSD 8.0, NetBSD 11.1 |
+| **Android** | Bliss OS 16 (Android 13), 15 (12L), 14 (11), Android-x86 9.0, 8.1; 32-bit: Android-x86 9.0 |
 | **iOS** | iOS 27 (iPhone 16 · `vphone`), iOS 27.1 (iPhone Duo · `vphone`), iPadOS 27 (iPad mini · `vphone`), iPhone OS / iOS 1–7 (`qemu-ios`) |
 | **Custom** | Any direct `.iso`, `.qcow2` or `.img` download link |
 
-Default disk sizes range from 12 GB (Alpine) to 64 GB (macOS, Windows 10/11). You can choose another size when creating a system and enlarge it later.
+Default disk sizes range from 8 GB (Windows 95, Alpine ARM 32-bit) to 64 GB (macOS, Windows 10/11). You can choose another size when creating a system and enlarge it later (see [Limitations](#limitations) for exceptions).
+
+32-bit Windows 8, 8.1 and 10, Windows XP x64 and Server 2003 use ISOs from archive.org. 32-bit Windows 8 / 8.1 / 10 are installed by hand. 32-bit and legacy entries are new and have had limited testing.
 
 Some systems print a login hint when started, for example Arch Linux (`arch` / `arch`) and Alpine, FreeBSD and NetBSD (`root`, no password).
 
@@ -103,9 +109,11 @@ Some systems print a login hint when started, for example Arch Linux (`arch` / `
 
 | Guest | Backend | Screen | Docker needed? |
 | --- | --- | --- | --- |
-| macOS | Intel Mac host with an installed disk: native QEMU + HVF. Otherwise [`dockurr/macos`](https://github.com/dockur/macos) | noVNC / VNC | Only for the first install and fallbacks |
+| macOS 11–15, 26 | Intel Mac host with an installed disk: native QEMU + HVF. Otherwise [`dockurr/macos`](https://github.com/dockur/macos) | noVNC / VNC | Only for the first install and fallbacks |
+| macOS 10.13–10.15 | [`sickcodes/docker-osx`](https://github.com/sickcodes/Docker-OSX), needs `/dev/kvm` | VNC client only (no password, localhost) | Yes |
 | Windows | [`dockurr/windows`](https://github.com/dockur/windows) (x86-64), `dockurr/windows-arm` (ARM64) | noVNC, RDP | Yes |
-| Linux, BSD, Custom | [`qemux/qemu`](https://github.com/qemus/qemu) (x86-64), `qemux/qemu-arm` (ARM64) | noVNC / VNC | Yes |
+| Linux, BSD, Custom (x86 32/64-bit, ARM64) | [`qemux/qemu`](https://github.com/qemus/qemu), `qemux/qemu-arm` (ARM64) | noVNC / VNC | Yes |
+| ARM 32-bit (armv7) | `qemu-system-arm` installed on the host | Separate terminal window | No |
 | Android | Windows host with WSL2 KVM: QEMU inside WSL2 + websockify/noVNC. Other hosts: `qemux/qemu` | noVNC / VNC | No on Windows with WSL2 KVM, otherwise yes |
 | iOS | `vphone-windows` (Windows), `vphone-linux` (Linux/other), `qemu-ios` | Native window (Vulkan / OpenGL) | No |
 
@@ -118,6 +126,8 @@ flowchart LR
     CORE --> N["Native QEMU + HVF<br/>Intel macOS"]
     CORE --> W["WSL2 KVM + QEMU<br/>Android on Windows"]
     CORE --> I["vphone / qemu-ios<br/>iOS and iPadOS"]
+    CORE --> O["docker-osx<br/>macOS 10.13 - 10.15"]
+    CORE --> A["qemu-system-arm<br/>ARM 32-bit"]
 ```
 
 ## Requirements
@@ -138,6 +148,7 @@ flowchart LR
 - Python 3.8 or newer (no extra packages).
 - Docker. ZeroVM can install and start it for you (see [Quick start](#quick-start)).
 - Optional on Linux: `xfreerdp` / `remmina` for full-screen RDP with sound, `vncviewer` or `remmina` for local VNC. The web interface works without them.
+- For ARM 32-bit guests: `qemu-system-arm` and `qemu-img` (`sudo apt install qemu-system-arm qemu-utils qemu-efi-arm`; on Windows install QEMU from qemu.org). On Linux a terminal emulator such as `xterm` is also needed.
 
 **Hardware**
 
@@ -175,7 +186,7 @@ python3 zerovm.py
 
 On Windows the terminal version asks for administrator permission by itself. On Linux it uses `sudo` where needed.
 
-3. Choose **New system**, pick a platform and version, adjust RAM / CPU / disk if you like and press **Create**. The image downloads, the machine boots and its screen opens in your browser.
+3. Choose **New system**, pick a platform, processor (x86 / ARM), bits (32 / 64) and version, adjust RAM / CPU / disk if you like and press **Create**. The image downloads and the machine boots.
 
 **After the first setup**
 
@@ -192,7 +203,10 @@ The window has three parts: a sidebar with your systems, the details of the sele
 - **New system**: create a system from the catalog or from a custom ISO link.
 - A search box and the list of installed systems, each with a status dot (running, paused, off).
 - **Restore from backup**: pick a `.tar` backup from your backups folder.
-- **ZeroVM folder**, **Download logos**, **Logo folder**, **Delete logos**, **Resource usage**, **Settings** (language, ZeroVM folder with native folder picker, default RAM/CPU/port, dependency check), **Uninstall completely**, **Exit**.
+- **Tools** (collapsible): ZeroVM folder, Download logos, Logo folder, Delete logos, Resource monitor.
+- **Settings**, **Uninstall completely**, **Exit**.
+- 🎨 **Appearance** (next to the name): theme (Auto, Black, Synthwave, Forest, Sunset, Light), sidebar left/right, action bar top/bottom, log bottom/right/hidden, panel columns and panel order. Choices are stored in a browser cookie.
+- **Shortcuts**: `/` search, `N` new system, `K` resource monitor.
 
 **System page**
 
@@ -224,7 +238,7 @@ Prompts show defaults in brackets; press Enter to accept them. Yes/no questions 
 
 ## How it works
 
-For most systems ZeroVM runs one container named `zerovm-<id>` (for example `zerovm-windows_11`, `zerovm-linux_ubuntu`). The Docker-based start is essentially:
+For most systems ZeroVM runs one container named `zerovm-<id>` (for example `zerovm-windows_11`, `zerovm-linux_alpine_i386`). The Docker-based start is essentially:
 
 ```bash
 docker run -d --name zerovm-<id> \
@@ -335,6 +349,8 @@ Default web (noVNC) ports depend on the platform and are changed automatically w
 | iOS | none | Native GPU window (Vulkan / OpenGL) |
 | Custom | 8011 | VNC 5901 |
 
+macOS 10.13–10.15 publishes only a VNC port (from 5900). ARM 32-bit guests use user-mode networking and publish no ports.
+
 When you create a system ZeroVM picks ports that no other installed system uses and that are free on your computer right now. You can change every port in **Settings** (allowed range 1024–65535) and add extra forwards such as `2222:22,8080:80` (host port : guest port), for example to reach an SSH server in the guest at `127.0.0.1:2222`.
 
 **Connection modes**
@@ -358,12 +374,15 @@ How to reach it from inside the guest:
 | BSD | Not supported |
 | Android | `su -c "mkdir -p /mnt/shared && mount -t 9p -o trans=virtio shared /mnt/shared"` |
 | iOS | Not supported |
+| macOS 10.13–10.15, ARM 32-bit | Not supported |
 
 Systems that were started before sharing was enabled need one restart. Sharing can be switched off per system in **Settings**. Uploads never overwrite an existing file; a name like `file (1).txt` is used instead. Symbolic links are skipped when copying folders.
 
 ## Snapshots, clones and backups
 
 All three work on the system's folder, so the system must be **shut down** first.
+
+> ⚠️ **macOS 10.13–10.15:** the disk lives inside the Docker container, not in the system folder, so snapshots, clones and backups are not available for these systems. Deleting the system deletes the disk.
 
 - **Snapshots** are full copies stored in `~/ZeroVM/snapshots/<id>/<name>`. Taking one is atomic (written to a temporary folder first). Reverting swaps the current folder for the snapshot copy and only deletes the old state after the swap succeeded.
 - **Clones** create a new independent system (`<id>_klon1`, `_klon2`, ...) with your chosen name, its own free ports and no extra port forwards.
@@ -406,13 +425,14 @@ Setting rules: RAM and CPU cannot exceed what your computer has; disks can only 
 - Virtual machine consoles are published on `127.0.0.1` only. Port forwards you add are also bound to `127.0.0.1`; expose them to your network yourself only if you understand the consequences.
 - The default RDP account of the Windows images (`Docker` / `admin`) is meant for local use. Do not expose RDP to a network without changing it.
 - On Windows hosts ZeroVM stores the RDP credentials in the Windows Credential Manager (`cmdkey`) so `mstsc` can connect without a prompt; the full uninstall removes that entry.
-- Images are pulled from Docker Hub, and the iOS backends are downloaded from GitHub releases. **Update image** pulls the newest version of that community image.
+- Images are pulled from Docker Hub, the iOS backends from GitHub releases, and some legacy Windows ISOs from archive.org. These are third-party sources and ZeroVM does not verify their authenticity against the vendor. **Update image** pulls the newest version of the community image.
+- Windows versions before 10 no longer receive security updates. Keep them on Localhost only.
 
 ## Uninstalling
 
 - **Delete system** removes one system, its snapshots and its Docker container (if present), including native runtime files (`qemu.pid`, `ws.pid`, `qmp.sock`, `native.args.json`, `qemu.log`, `ws.log`).
 - **Delete logos** removes only `~/ZeroVM/icons`.
-- **Uninstall completely** (GUI sidebar, or terminal menu [6]) removes **everything**: all ZeroVM containers, the three Docker images, every system disk (including custom locations) and native runtime files, shared files, snapshots, backups, logos, settings, the registry, the stored RDP credential and leftover folders from older versions. The terminal asks you to type `YES`; the GUI asks for confirmation.
+- **Uninstall completely** (GUI sidebar, or terminal menu [6]) removes all ZeroVM containers and Docker images, every system disk (including custom locations) and native runtime files, shared files, snapshots, backups, logos, settings, the registry, the stored RDP credential and leftover folders from older versions. The terminal asks you to type `YES`; the GUI asks for confirmation.
   - If Docker is not running the files are still deleted; containers and images are skipped.
   - Files created by Docker as root are removed through a temporary container when your user cannot delete them.
   - Files in `~/ZeroVM` that ZeroVM did not create are left alone and the folder is kept.
@@ -443,7 +463,9 @@ Setting rules: RAM and CPU cannot exceed what your computer has; disks can only 
 
 ## Limitations
 
-- Host support is Linux, Windows and macOS (both x86-64 and ARM64). ARM64 guests are supported for Windows 11, Linux (10 distros), FreeBSD, OpenBSD and Custom ISOs (`qemux/qemu-arm` / `dockurr/windows-arm`). Cross-architecture emulation (ARM64 on x86-64 or x86-64 on ARM64) automatically disables KVM and uses TCG, which is slower than native KVM. `dockurr/windows-arm` requires an ARM64 host or Docker binfmt/QEMU emulation on x86-64.
+- Host support is Linux, Windows and macOS (x86-64 and ARM64). Cross-architecture emulation uses TCG and is much slower; 32-bit x86 guests on an x86-64 host use KVM. `dockurr/windows-arm` requires an ARM64 host or Docker binfmt/QEMU emulation.
+- macOS 10.13–10.15 need KVM, have no web console or shared folder, and disk size and later hardware changes are not applied.
+- ARM 32-bit guests are experimental: at most 2 GB RAM and 4 cores, no web screen, shared folder, port forwards or pause; **Shut down** terminates QEMU without a guest shutdown.
 - Native macOS needs HVF, QEMU and an installed disk (larger than 512 MB) and is used only for macOS guests on Intel Macs. Everything else, including the installation phase and Apple Silicon, uses Docker. Dockerized macOS guests cannot pass `/dev/kvm`, so they run in TCG and are slow.
 - Real KVM-accelerated Android needs Windows with a WSL2 distro that exposes `/dev/kvm`.
 - iOS machines run in a native window, depend on third-party emulators and are experimental. They have no shared folder.
@@ -472,6 +494,7 @@ Shared behaviour (such as `OS_CATALOG`, `QEMU_HW_FIELDS`, or launchers) lives in
 | --- | --- |
 | `GET /` | The single-page interface |
 | `GET /api/state` | Systems, catalog, backups, busy flag, progress, log, logo list, QEMU hardware options |
+| `GET /api/stats` | Per-container CPU / memory and data disk usage |
 | `POST /api/action` | `{action, id, data}`: create, web, rdp, stop, kill, pause, unpause, restart, delete, clone, snap_take, snap_restore, snap_delete, settings, save_app_settings, welcome_install, refresh_welcome, pick_home, reboot_pc, clear_log, backup, restore, logs, stats, update, cleanup, open_shared, open_storage, open_backups, open_home, open_icons, fetch_icons, delete_icons, set_lang, setup, uninstall, quit |
 | `POST /upload?id=&name=` | Upload a file into a system's shared folder |
 | `GET /download?id=&name=` | Download a file from a system's shared folder |
@@ -498,8 +521,9 @@ ZeroVM is only a management tool. It does not contain, distribute or license any
 - **macOS**: Apple's license agreement allows macOS to run only on Apple-branded hardware. Check the terms that apply to you before using the macOS systems. Docker containers cannot pass `/dev/kvm` to QEMU, so Dockerized macOS guests run in software emulation (TCG) and are slow; native guests on Intel Macs use HVF and are much faster.
 - **Android and iOS**: Android images come from the Bliss OS and Android-x86 projects. iOS machines rely on third-party emulator projects (`vphone-windows`, `vphone-linux`, `qemu-ios`) that have their own licenses; you are responsible for complying with Apple's terms for any iOS software you use.
 - **Linux and BSD** distributions are downloaded from their official sources under their own licenses.
+- **Legacy Windows ISOs** on archive.org are not distributed by Microsoft. Make sure you are licensed to use them.
 - OS and distribution names and logos belong to their respective owners. Logos are not bundled with ZeroVM; they are downloaded on your request from public icon sets, or supplied by you, and are used only to label your own virtual machines.
-- The Docker images used (`dockurr/macos`, `dockurr/windows`, `dockurr/windows-arm`, `qemux/qemu`, `qemux/qemu-arm`) are third-party projects with their own licenses and terms.
+- The Docker images used (`dockurr/macos`, `dockurr/windows`, `dockurr/windows-arm`, `qemux/qemu`, `qemux/qemu-arm`, `sickcodes/docker-osx`) are third-party projects with their own licenses and terms.
 
 **License**: GPL-3.0
 
@@ -558,11 +582,13 @@ Aynı veri klasörünü paylaşan **üç dosyadan** (`zerovm_core.py`, `zerovm.p
 
 **Sistemler**
 
-- 🧩 **59 işletim sisteminin tek tıkla kurulumu** (macOS, Windows, Linux, BSD, Android, iOS — x86-64 ve ARM64); ayrıca bağlantısını verebildiğiniz her `.iso`, `.qcow2` veya `.img`.
+- 🧩 **Katalogda 87 işletim sistemi** (macOS, Windows, Linux, BSD, Android, iOS; x86 ve ARM, 32 ve 64-bit); ayrıca bağlantısını verebildiğiniz her `.iso`, `.qcow2` veya `.img`.
+- 🕰️ **Retro ve eski sistemler**: Windows 95'ten Server 2008 R2'ye, macOS High Sierra'dan Catalina'ya ve 32-bit x86 / ARM sistemleri.
 - 🍎 **Intel Mac'te yerel macOS**: kurulu macOS makineleri Hypervisor.framework ile (`-accel hvf`) doğrudan QEMU üzerinde ve yerel noVNC/websockify ile çalışır. HVF/QEMU yoksa, disk henüz kurulu değilse ya da yerel başlatma başarısız olursa ZeroVM Docker imajına düşer.
 - 🤖 **Gerçek KVM hızlandırmalı Android**: Windows'ta WSL2 üzerinden (`/dev/kvm` + QEMU + noVNC); ISO indirmeleri doğrulanır ve yedek bağlantılar denenir.
 - 📱 **iOS / iPadOS**: yerel GPU penceresinde [`vphone-windows`](https://github.com/atomsprout/vphone-windows), [`vphone-linux`](https://github.com/YahiaAngelo/vphone-linux) ve [`qemu-ios`](https://github.com/mada-02/iOS-Emulator) ile; *Güvenli Mod* dahil.
 - 🪟 **Windows 7 Legacy uyumluluğu**: Windows 7 Ultimate, kurulumda eksik CD/DVD/USB 3.0 sürücüsü hatalarını önlemek için otomatik olarak `DISK_TYPE=ide`, `BOOT_MODE=windows_legacy` ve `VERSION=7u` kullanır.
+- 🧠 **Eski sistemler için uygun sınırlar**: 32-bit ve eski sistemler, kullanabileceklerinden fazlası verilmesin diye sınırlı RAM ve CPU varsayılanlarıyla başlar.
 
 **Yönetim**
 
@@ -572,29 +598,33 @@ Aynı veri klasörünü paylaşan **üç dosyadan** (`zerovm_core.py`, `zerovm.p
 - 📂 Bilgisayar ile sanal sistem arasında **paylaşımlı klasör**; GUI'de sürükle-bırak ile yükleme ve indirme.
 - 🔌 **Bağlantı seçenekleri**: tarayıcıda noVNC, Windows için RDP ya da yerel VNC istemcisi.
 - 🔀 **Otomatik port seçimi**: kullanılan portlar atlanır, birden fazla sistem yan yana çalışabilir.
-- 📊 **Kaynak kullanımı** (çalışan sistem başına CPU ve RAM), konteyner günlükleri ve imaj güncelleme.
+- 📊 **Canlı kaynak izleme** (ayrılan RAM, veri diski doluluğu, konteyner başına CPU grafiği), konteyner günlükleri ve imaj güncelleme.
 - 🧹 Konteynerleri, imajları, diskleri ve tüm ZeroVM dosyalarını silen **tam kaldırma**.
 
 **Kurulum ve arayüz**
 
 - 👋 **İlk açılış Karşılama ve Kurulum Sihirbazı**: işletim sistemi, CPU, RAM, GPU ve sanallaştırma/KVM bilgilerini algılar, bağımlılık listesini (`✓` / `✗`) gösterir, donanımınızda hangi VM'lerin akıcı çalışacağını söyler, ZeroVM klasörünü dosya gezginiyle seçtirir, canlı indirme çubukları gösterir ve eksik bağımlılıkları tek akışta kurar (Windows'ta tek UAC onayı; en fazla bir kez yeniden başlatma isteği, sonra bir daha sormaz).
 - 🛠️ **Otomatik ortam kurulumu**: Docker, WSL2 + Ubuntu-22.04 + QEMU/OVMF/noVNC (Windows), gerekli Linux paketleri (Ubuntu/Debian/Arch/Fedora/openSUSE/Alpine/Gentoo/NixOS) ve Homebrew `qemu`, `novnc`, `websockify`, `freerdp` ile Docker Desktop (macOS).
-- 🎨 Sistem temanızı izleyen **açık ve koyu tema** ve istediğiniz an değiştirilebilen **iki dilli arayüz** (English / Türkçe).
+- 🎨 **Yenilenen, duyarlı web arayüzü**: altı tema, taşınabilir kenar çubuğu, düğme çubuğu ve günlük, panel sırası ve sütun sayısı, klavye kısayolları ve mobil genişlik düzeni.
+- 🌍 İstediğiniz an değiştirilebilen **iki dilli arayüz** (English / Türkçe).
 - 🧪 **Üçüncü taraf Python paketi yok**: yalnızca standart kütüphane.
 
 ## Desteklenen sistemler
 
 | Aile | Sürümler |
 | --- | --- |
-| **macOS** | Sequoia (15), Sonoma (14), Ventura (13), Monterey (12), Big Sur (11) |
-| **Windows** | Windows 11 Pro (x86-64 ve ARM64), Windows 10 Pro (ARM64), Windows 10 Pro, Windows 10 LTSC, Windows 8.1 Pro, Windows 7 Ultimate |
-| **Linux** (23 x86-64 + 10 ARM64) | Ubuntu Desktop/Server, Kubuntu, Xubuntu, Linux Mint, Zorin OS, Debian, Fedora, Arch Linux, CachyOS, Manjaro, Gentoo, NixOS, Kali Linux, Tails, openSUSE, MX Linux, AlmaLinux, Rocky Linux, CentOS, Slackware, Alpine Linux, ZimaOS (`qemux/qemu-arm` ile ARM64) |
-| **BSD** | FreeBSD 15.1 (x86_64 ve ARM64), OpenBSD 8.0 (x86_64 ve ARM64), NetBSD 11.1 (x86_64) |
-| **Android** | Bliss OS 16 (Android 13), Bliss OS 15 (Android 12L), Bliss OS 14 (Android 11), Android-x86 9.0 (Pie), Android-x86 8.1 (Oreo) |
+| **macOS** | Tahoe (26, deneysel), Sequoia (15), Sonoma (14), Ventura (13), Monterey (12), Big Sur (11); deneysel: Catalina (10.15), Mojave (10.14), High Sierra (10.13) |
+| **Windows 64-bit** | 11 Pro (x86-64 ve ARM64), 10 Pro (x86-64 ve ARM64), 10 LTSC, 8.1 Pro, 7 Ultimate, Vista Ultimate, XP Professional x64, Server 2008 R2, Server 2003 R2 |
+| **Windows 32-bit** | 10 22H2, 8.1, 8, 7 Ultimate, Server 2003 R2, XP Professional, 2000 Professional, ME, 98, 95 |
+| **Linux** (39) | **x86-64 (23):** Ubuntu Desktop/Server, Kubuntu, Xubuntu, Linux Mint, Zorin OS, Debian, Fedora, Arch Linux, CachyOS, Manjaro, Gentoo, NixOS, Kali Linux, Tails, openSUSE, MX Linux, AlmaLinux, Rocky Linux, CentOS, Slackware, Alpine, ZimaOS<br/>**ARM64 (10):** Ubuntu Desktop/Server, Debian, Fedora, Arch, Kali, openSUSE, AlmaLinux, Rocky, Alpine<br/>**x86 32-bit (4):** Alpine 3.24, Debian 12, Slackware 15.0, antiX 23.2<br/>**ARM 32-bit (2, deneysel):** Alpine 3.24, Debian 12 |
+| **BSD** | FreeBSD 15.1 (x86-64 ve ARM64), OpenBSD 8.0 (x86-64 ve ARM64), NetBSD 11.1 (x86-64); 32-bit x86: FreeBSD 14.4, OpenBSD 8.0, NetBSD 11.1 |
+| **Android** | Bliss OS 16 (Android 13), 15 (12L), 14 (11), Android-x86 9.0, 8.1; 32-bit: Android-x86 9.0 |
 | **iOS** | iOS 27 (iPhone 16 · `vphone`), iOS 27.1 (iPhone Duo · `vphone`), iPadOS 27 (iPad mini · `vphone`), iPhone OS / iOS 1–7 (`qemu-ios`) |
 | **Özel** | Doğrudan indirilebilen herhangi bir `.iso`, `.qcow2` veya `.img` bağlantısı |
 
-Varsayılan disk boyutları 12 GB (Alpine) ile 64 GB (macOS, Windows 10/11) arasındadır. Sistemi oluştururken farklı bir boyut seçebilir, sonradan büyütebilirsiniz.
+Varsayılan disk boyutları 8 GB (Windows 95, Alpine ARM 32-bit) ile 64 GB (macOS, Windows 10/11) arasındadır. Sistemi oluştururken farklı bir boyut seçebilir, sonradan büyütebilirsiniz (istisnalar için [Sınırlamalar](#sınırlamalar)).
+
+32-bit Windows 8, 8.1 ve 10, Windows XP x64 ve Server 2003, archive.org'daki ISO'ları kullanır. 32-bit Windows 8 / 8.1 / 10 elle kurulur. 32-bit ve eski sistem girdileri yenidir ve sınırlı test edilmiştir.
 
 Bazı sistemler başlatılırken giriş ipucu yazdırır; örneğin Arch Linux (`arch` / `arch`) ile Alpine, FreeBSD ve NetBSD (`root`, şifresiz).
 
@@ -602,9 +632,11 @@ Bazı sistemler başlatılırken giriş ipucu yazdırır; örneğin Arch Linux (
 
 | Sistem | Altyapı | Ekran | Docker gerekir mi? |
 | --- | --- | --- | --- |
-| macOS | Kurulu diski olan Intel Mac ana sistemde yerel QEMU + HVF. Aksi halde [`dockurr/macos`](https://github.com/dockur/macos) | noVNC / VNC | Yalnızca ilk kurulum ve düşme durumlarında |
+| macOS 11–15, 26 | Kurulu diski olan Intel Mac ana sistemde yerel QEMU + HVF. Aksi halde [`dockurr/macos`](https://github.com/dockur/macos) | noVNC / VNC | Yalnızca ilk kurulum ve düşme durumlarında |
+| macOS 10.13–10.15 | [`sickcodes/docker-osx`](https://github.com/sickcodes/Docker-OSX), `/dev/kvm` gerekir | Yalnızca VNC istemcisi (parolasız, localhost) | Evet |
 | Windows | [`dockurr/windows`](https://github.com/dockur/windows) (x86-64), `dockurr/windows-arm` (ARM64) | noVNC, RDP | Evet |
-| Linux, BSD, Özel | [`qemux/qemu`](https://github.com/qemus/qemu) (x86-64), `qemux/qemu-arm` (ARM64) | noVNC / VNC | Evet |
+| Linux, BSD, Özel (x86 32/64-bit, ARM64) | [`qemux/qemu`](https://github.com/qemus/qemu), `qemux/qemu-arm` (ARM64) | noVNC / VNC | Evet |
+| ARM 32-bit (armv7) | Ana sisteme kurulu `qemu-system-arm` | Ayrı terminal penceresi | Hayır |
 | Android | WSL2 KVM'li Windows'ta WSL2 içinde QEMU + websockify/noVNC. Diğer ana sistemlerde `qemux/qemu` | noVNC / VNC | WSL2 KVM'li Windows'ta hayır, diğerlerinde evet |
 | iOS | `vphone-windows` (Windows), `vphone-linux` (Linux/diğer), `qemu-ios` | Yerel pencere (Vulkan / OpenGL) | Hayır |
 
@@ -617,6 +649,8 @@ flowchart LR
     CORE --> N["Yerel QEMU + HVF<br/>Intel macOS"]
     CORE --> W["WSL2 KVM + QEMU<br/>Windows'ta Android"]
     CORE --> I["vphone / qemu-ios<br/>iOS ve iPadOS"]
+    CORE --> O["docker-osx<br/>macOS 10.13 - 10.15"]
+    CORE --> A["qemu-system-arm<br/>ARM 32-bit"]
 ```
 
 ## Gereksinimler
@@ -637,6 +671,7 @@ flowchart LR
 - Python 3.8 veya üstü (ek paket gerekmez).
 - Docker. ZeroVM sizin için kurup başlatabilir (bkz. [Hızlı başlangıç](#hızlı-başlangıç)).
 - Linux'ta isteğe bağlı: sesli tam ekran RDP için `xfreerdp` / `remmina`, yerel VNC için `vncviewer` veya `remmina`. Web arayüzü bunlarsız da çalışır.
+- ARM 32-bit sistemler için: `qemu-system-arm` ve `qemu-img` (`sudo apt install qemu-system-arm qemu-utils qemu-efi-arm`; Windows'ta qemu.org'dan QEMU kurun). Linux'ta ayrıca `xterm` gibi bir terminal uygulaması gerekir.
 
 **Donanım**
 
@@ -674,7 +709,7 @@ python3 zerovm.py
 
 Windows'ta terminal sürümü yönetici iznini kendisi ister. Linux'ta gerektiğinde `sudo` kullanır.
 
-3. **Yeni sistem**'i seçin, platformu ve sürümü belirleyin, isterseniz RAM / CPU / disk değerlerini değiştirin ve **Oluştur**'a basın. İmaj iner, makine açılır ve ekranı tarayıcınızda görünür.
+3. **Yeni sistem**'i seçin; platformu, işlemciyi (x86 / ARM), biti (32 / 64) ve sürümü belirleyin, isterseniz RAM / CPU / disk değerlerini değiştirin ve **Oluştur**'a basın. İmaj iner ve makine açılır.
 
 **İlk kurulumdan sonra**
 
@@ -691,7 +726,10 @@ Pencerenin üç bölümü vardır: sistemlerinizin listelendiği kenar çubuğu,
 - **Yeni sistem**: katalogdan ya da özel bir ISO bağlantısından sistem oluşturur.
 - Arama kutusu ve kurulu sistemlerin listesi; her birinin durum noktası vardır (çalışıyor, duraklatıldı, kapalı).
 - **Yedekten geri yükle**: yedekler klasörünüzden bir `.tar` yedeği seçip geri yükler.
-- **ZeroVM klasörü**, **Logoları indir**, **Logo klasörü**, **Logoları sil**, **Kaynak kullanımı**, **Ayarlar** (dil, dosya gezginiyle ZeroVM klasörü seçimi, varsayılan RAM/CPU/port, bağımlılık kontrolü), **Tamamen kaldır**, **Çıkış**.
+- **Araçlar** (açılır bölüm): ZeroVM klasörü, Logoları indir, Logo klasörü, Logoları sil, Kaynak izleme.
+- **Ayarlar**, **Tamamen kaldır**, **Çıkış**.
+- 🎨 **Görünüm** (adın yanında): tema (Otomatik, Siyah, Synthwave, Orman, Gün batımı, Açık), kenar çubuğu solda/sağda, düğme çubuğu üstte/altta, günlük altta/sağda/gizli, panel sütunu ve panel sırası. Seçimler tarayıcı çerezinde saklanır.
+- **Kısayollar**: `/` ara, `N` yeni sistem, `K` kaynak izleme.
 
 **Sistem sayfası**
 
@@ -723,7 +761,7 @@ Sorularda varsayılan değerler köşeli parantez içinde gösterilir; kabul etm
 
 ## Nasıl çalışır
 
-Çoğu sistem için ZeroVM `zerovm-<kimlik>` adında bir konteyner çalıştırır (örneğin `zerovm-windows_11`, `zerovm-linux_ubuntu`). Docker tabanlı başlatma özünde şudur:
+Çoğu sistem için ZeroVM `zerovm-<kimlik>` adında bir konteyner çalıştırır (örneğin `zerovm-windows_11`, `zerovm-linux_alpine_i386`). Docker tabanlı başlatma özünde şudur:
 
 ```bash
 docker run -d --name zerovm-<kimlik> \
@@ -834,6 +872,8 @@ Varsayılan web (noVNC) portları platforma göre değişir ve doluysa otomatik 
 | iOS | yok | Yerel GPU penceresi (Vulkan / OpenGL) |
 | Özel | 8011 | VNC 5901 |
 
+macOS 10.13–10.15 yalnızca bir VNC portu yayımlar (5900'den başlar). ARM 32-bit sistemler kullanıcı modu ağ kullanır ve port yayımlamaz.
+
 Sistem oluştururken ZeroVM, kurulu diğer sistemlerin kullanmadığı ve bilgisayarınızda o an boş olan portları seçer. Tüm portları **Ayarlar**'dan değiştirebilirsiniz (izin verilen aralık 1024–65535). Ayrıca `2222:22,8080:80` gibi ek yönlendirmeler (ana sistem portu : sanal sistem portu) ekleyebilirsiniz; örneğin sanal sistemdeki bir SSH sunucusuna `127.0.0.1:2222` üzerinden ulaşmak için.
 
 **Bağlantı yöntemleri**
@@ -857,12 +897,15 @@ Sanal sistemin içinden erişim:
 | BSD | Desteklenmez |
 | Android | `su -c "mkdir -p /mnt/shared && mount -t 9p -o trans=virtio shared /mnt/shared"` |
 | iOS | Desteklenmez |
+| macOS 10.13–10.15, ARM 32-bit | Desteklenmez |
 
 Paylaşım özelliğinden önce başlatılmış sistemlerin bir kez yeniden başlatılması gerekir. Paylaşım, **Ayarlar**'dan sistem bazında kapatılabilir. Yüklemeler var olan bir dosyanın üzerine yazmaz; bunun yerine `dosya (1).txt` gibi bir ad kullanılır. Klasörler kopyalanırken sembolik bağlantılar atlanır.
 
 ## Anlık görüntü, klon ve yedek
 
 Üçü de sistemin klasörü üzerinde çalışır, bu yüzden sistemin önce **kapatılmış** olması gerekir.
+
+> ⚠️ **macOS 10.13–10.15:** disk, sistem klasöründe değil Docker konteynerinin içindedir; bu yüzden bu sistemlerde anlık görüntü, klon ve yedek kullanılamaz. Sistemi silmek diski de siler.
 
 - **Anlık görüntüler**, `~/ZeroVM/snapshots/<kimlik>/<ad>` içinde saklanan tam kopyalardır. Alma işlemi atomiktir (önce geçici bir klasöre yazılır). Geri dönerken mevcut klasör anlık görüntü kopyasıyla değiştirilir ve eski durum ancak değişim başarılı olduktan sonra silinir.
 - **Klonlar**, seçtiğiniz adla yeni ve bağımsız bir sistem oluşturur (`<kimlik>_klon1`, `_klon2`, ...); kendi boş portları vardır, ek port yönlendirmesi yoktur.
@@ -905,13 +948,14 @@ Ayar kuralları: RAM ve CPU bilgisayarınızdakini aşamaz; diskler yalnızca b�
 - Sanal makine konsolları yalnızca `127.0.0.1` üzerinde yayınlanır. Eklediğiniz port yönlendirmeleri de `127.0.0.1`'e bağlanır; bunları ağınıza açmayı yalnızca sonuçlarını biliyorsanız kendiniz yapın.
 - Windows imajlarındaki varsayılan RDP hesabı (`Docker` / `admin`) yerel kullanım içindir. Değiştirmeden RDP'yi bir ağa açmayın.
 - Windows ana sistemlerde `mstsc` soru sormadan bağlanabilsin diye RDP bilgileri Windows Kimlik Bilgisi Yöneticisi'ne (`cmdkey`) kaydedilir; tam kaldırma bu kaydı siler.
-- İmajlar Docker Hub'dan, iOS altyapıları GitHub sürümlerinden indirilir. **İmajı güncelle**, o topluluk imajının en yeni sürümünü çeker.
+- İmajlar Docker Hub'dan, iOS altyapıları GitHub sürümlerinden, bazı eski Windows ISO'ları archive.org'dan indirilir. Bunlar üçüncü taraf kaynaklardır; ZeroVM özgünlüklerini üreticiye karşı doğrulamaz. **İmajı güncelle**, topluluk imajının en yeni sürümünü çeker.
+- Windows 10'dan eski sürümler artık güvenlik güncellemesi almaz. Yalnızca Localhost'ta tutun.
 
 ## Kaldırma
 
 - **Sistemi sil** tek bir sistemi, anlık görüntülerini ve varsa Docker konteynerini siler; yerel çalıştırmanın çalışma dosyalarını (`qemu.pid`, `ws.pid`, `qmp.sock`, `native.args.json`, `qemu.log`, `ws.log`) da kaldırır.
 - **Logoları sil** yalnızca `~/ZeroVM/icons` klasörünü siler.
-- **Tamamen kaldır** (GUI kenar çubuğu ya da terminal menüsü [6]) **her şeyi** siler: tüm ZeroVM konteynerleri, üç Docker imajı, her sistem diski (özel konumlar dahil) ve yerel çalıştırma dosyaları, paylaşılan dosyalar, anlık görüntüler, yedekler, logolar, ayarlar, kayıt dosyası, saklanan RDP kimlik bilgisi ve eski sürümlerden kalan klasörler. Terminal `EVET` yazmanızı, GUI onay vermenizi ister.
+- **Tamamen kaldır** (GUI kenar çubuğu ya da terminal menüsü [6]) tüm ZeroVM konteynerlerini ve Docker imajlarını, her sistem diskini (özel konumlar dahil) ve yerel çalıştırma dosyalarını, paylaşılan dosyaları, anlık görüntüleri, yedekleri, logoları, ayarları, kayıt dosyasını, saklanan RDP kimlik bilgisini ve eski sürümlerden kalan klasörleri siler. Terminal `EVET` yazmanızı, GUI onay vermenizi ister.
   - Docker çalışmıyorsa dosyalar yine silinir; konteyner ve imajlar atlanır.
   - Docker'ın root olarak oluşturduğu ve kullanıcınızın silemediği dosyalar geçici bir konteyner üzerinden silinir.
   - `~/ZeroVM` içinde ZeroVM'in oluşturmadığı dosyalar varsa onlara dokunulmaz ve klasör korunur.
@@ -942,7 +986,9 @@ Ayar kuralları: RAM ve CPU bilgisayarınızdakini aşamaz; diskler yalnızca b�
 
 ## Sınırlamalar
 
-- Ana sistem olarak Linux, Windows ve macOS (hem x86-64 hem ARM64) desteklenir. Windows 11, Linux (10 dağıtım), FreeBSD, OpenBSD ve Özel ISO'lar için ARM64 konuk desteği vardır (`qemux/qemu-arm` / `dockurr/windows-arm`). Çapraz mimari emülasyonunda (x86-64 üzerinde ARM64 veya ARM64 üzerinde x86-64) KVM otomatik devre dışı bırakılır ve TCG kullanılır (yerel KVM'e göre yavaştır). `dockurr/windows-arm`, ARM64 ana sistem ya da x86-64 üzerinde Docker binfmt/QEMU emülasyonu gerektirir.
+- Ana sistem olarak Linux, Windows ve macOS (x86-64 ve ARM64) desteklenir. Çapraz mimari emülasyonu TCG kullanır ve çok daha yavaştır; x86-64 ana sistemdeki 32-bit x86 sistemler KVM kullanır. `dockurr/windows-arm`, ARM64 ana sistem ya da Docker binfmt/QEMU emülasyonu gerektirir.
+- macOS 10.13–10.15 KVM gerektirir, web konsolu ve paylaşımlı klasörü yoktur; disk boyutu ve sonradan yapılan donanım değişiklikleri uygulanmaz.
+- ARM 32-bit sistemler deneyseldir: en fazla 2 GB RAM ve 4 çekirdek; web ekranı, paylaşımlı klasör, port yönlendirme ve duraklatma yoktur; **Kapat** işletim sistemini kapatmadan QEMU'yu sonlandırır.
 - Yerel macOS için HVF, QEMU ve kurulu bir disk (512 MB'tan büyük) gerekir ve yalnızca Intel Mac'lerdeki macOS makineleri için kullanılır. Kurulum aşaması ve Apple Silicon dahil geri kalan her şey Docker kullanır. Docker konteynerleri `/dev/kvm` geçiremediğinden Docker ile çalışan macOS makineleri TCG ile yavaş çalışır.
 - KVM hızlandırmalı gerçek Android için `/dev/kvm` sunan bir WSL2 dağıtımına sahip Windows gerekir.
 - iOS makineleri yerel pencerede çalışır, üçüncü taraf emülatörlere bağlıdır ve deneyseldir. Paylaşımlı klasörleri yoktur.
@@ -971,6 +1017,7 @@ Ortak davranışlar (`OS_CATALOG`, `QEMU_HW_FIELDS`, başlatıcılar vb.) tek ye
 | --- | --- |
 | `GET /` | Tek sayfalık arayüz |
 | `GET /api/state` | Sistemler, katalog, yedekler, meşgul bayrağı, ilerleme, günlük, logo listesi, QEMU donanım seçenekleri |
+| `GET /api/stats` | Konteyner başına CPU / bellek ve veri diski kullanımı |
 | `POST /api/action` | `{action, id, data}`: create, web, rdp, stop, kill, pause, unpause, restart, delete, clone, snap_take, snap_restore, snap_delete, settings, save_app_settings, welcome_install, refresh_welcome, pick_home, reboot_pc, clear_log, backup, restore, logs, stats, update, cleanup, open_shared, open_storage, open_backups, open_home, open_icons, fetch_icons, delete_icons, set_lang, setup, uninstall, quit |
 | `POST /upload?id=&name=` | Bir sistemin paylaşım klasörüne dosya yükler |
 | `GET /download?id=&name=` | Bir sistemin paylaşım klasöründen dosya indirir |
@@ -997,8 +1044,9 @@ ZeroVM yalnızca bir yönetim aracıdır. Hiçbir işletim sistemini içermez, d
 - **macOS**: Apple'ın lisans sözleşmesi, macOS'un yalnızca Apple markalı donanımda çalışmasına izin verir. macOS sistemlerini kullanmadan önce size uygulanan koşulları kontrol edin. Docker konteynerleri QEMU'ya `/dev/kvm` geçiremediğinden Docker ile çalışan macOS makineleri yazılım emülasyonu (TCG) ile yavaş çalışır; Intel Mac'lerdeki yerel makineler HVF kullanır ve çok daha hızlıdır.
 - **Android ve iOS**: Android imajları Bliss OS ve Android-x86 projelerinden gelir. iOS makineleri kendi lisansları olan üçüncü taraf emülatör projelerine (`vphone-windows`, `vphone-linux`, `qemu-ios`) dayanır; kullandığınız iOS yazılımları için Apple'ın koşullarına uymaktan siz sorumlusunuz.
 - **Linux ve BSD** dağıtımları, kendi lisansları altında resmi kaynaklarından indirilir.
+- **archive.org'daki eski Windows ISO'ları** Microsoft tarafından dağıtılmaz. Kullanım lisansınız olduğundan emin olun.
 - İşletim sistemi ve dağıtım adları ile logoları ilgili sahiplerine aittir. Logolar ZeroVM ile birlikte gelmez; isteğiniz üzerine herkese açık simge setlerinden indirilir ya da sizin tarafınızdan sağlanır ve yalnızca kendi sanal makinelerinizi etiketlemek için kullanılır.
-- Kullanılan Docker imajları (`dockurr/macos`, `dockurr/windows`, `dockurr/windows-arm`, `qemux/qemu`, `qemux/qemu-arm`) kendi lisansları ve koşulları olan üçüncü taraf projelerdir.
+- Kullanılan Docker imajları (`dockurr/macos`, `dockurr/windows`, `dockurr/windows-arm`, `qemux/qemu`, `qemux/qemu-arm`, `sickcodes/docker-osx`) kendi lisansları ve koşulları olan üçüncü taraf projelerdir.
 
 **Lisans**: GPL-3.0
 
