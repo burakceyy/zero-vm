@@ -436,6 +436,7 @@ def tr(text):
 
 # İngilizce çeviriler: anahtar, koddaki Türkçe metindir.
 EN = {
+    '[+] Web arayüzü / ekranı: {}': '[+] Web interface / screen: {}',
     '[+] Yerel ağdan erişim: http://{}:{} (parolasız!)': '[+] Access from the local network: http://{}:{} (no password!)',
     '[!] Bu konteyner web ekranı olmadan oluşturulmuş. Silmek için: docker rm -f {} (içindeki disk de silinir)': '[!] This container was created without a web screen. To remove it: docker rm -f {} (its disk is deleted too)',
     'Ekrana bağlanılıyor... İlk açılış birkaç dakika sürebilir.': 'Connecting to the screen... The first boot can take a few minutes.',
@@ -975,6 +976,34 @@ def get_os_info():
     return system, distro
 
 
+def is_headless():
+    """GUI (X11/Wayland) olmayan TTY/Server ortamı mı kontrol eder."""
+    env = os.environ.get("ZEROVM_HEADLESS", "").strip().lower()
+    if env in ("1", "true", "yes"):
+        return True
+    if env in ("0", "false", "no"):
+        return False
+    if sys.platform.startswith("linux"):
+        return not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    return False
+
+
+def open_url(url, lan_url=None):
+    """GUI varsa tarayıcıda açar; TTY/Headless sunucuda bağlantıyı terminale yazar."""
+    if is_headless():
+        target = lan_url or url
+        print(tr('[+] Web arayüzü / ekranı: {}').format(target))
+        if lan_url and lan_url != url:
+            print(f"    Localhost: {url}")
+        return False
+    try:
+        webbrowser.open(url)
+        return True
+    except Exception:
+        print(tr('[+] Web arayüzü / ekranı: {}').format(lan_url or url))
+        return False
+
+
 def arch_native(vm_arch, host_arch):
     """32-bit x86 sistemler x86_64 işlemcide KVM ile doğrudan çalışır."""
     return vm_arch == host_arch or (vm_arch == "i386" and host_arch == "x86_64")
@@ -1375,6 +1404,8 @@ def wait_for_rdp_ready(rdp_port, timeout=25):
 
 
 def open_windows_rdp(rdp_port):
+    if is_headless():
+        return False
     host_os = platform.system().lower()
     if host_os == "linux":
         rdp_bin = find_rdp_bin()
@@ -1430,6 +1461,8 @@ def open_windows_rdp(rdp_port):
 
 
 def open_local_vnc(vnc_port, os_name):
+    if is_headless():
+        return False
     host_os = platform.system().lower()
     print(tr('\n[+] {} Yerel VNC Bağlantısı -> 127.0.0.1:{}').format(os_name, vnc_port))
     if host_os == "darwin":
@@ -1832,6 +1865,10 @@ def launch_arm32_vm(item, cfg):
                 "-device", "virtio-blk-device,drive=data,bootindex=0"]
     if os.name == "nt":
         subprocess.Popen(cmd, creationflags=subprocess.CREATE_NEW_CONSOLE)
+    elif is_headless():
+        print("[*] TTY modu: 32-bit ARM konsolu başlatılıyor (çıkmak için Ctrl+A ardından X)...")
+        subprocess.run(cmd, check=False)
+        return
     else:
         for term, flag in (("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("konsole", "-e"),
                            ("xfce4-terminal", "-x"), ("xterm", "-e")):
@@ -1839,7 +1876,8 @@ def launch_arm32_vm(item, cfg):
                 subprocess.Popen([term, flag] + cmd)
                 break
         else:
-            print(tr('[!] Terminal penceresi açılamadı. xterm kurun.'))
+            print("[*] GUI terminal bulunamadı; TTY konsolunda başlatılıyor (çıkmak için Ctrl+A ardından X)...")
+            subprocess.run(cmd, check=False)
             return
     print(tr('[+] 32-bit ARM sistemi ayrı bir terminal penceresinde başlatıldı.'))
 
@@ -2354,6 +2392,8 @@ def shared_help(vm):
 
 def open_folder(path):
     print(tr('[i] Klasör: {}').format(path))
+    if is_headless():
+        return
     try:
         if os.name == "nt":
             os.startfile(path)
@@ -2490,7 +2530,9 @@ def open_web(docker, vm):
         open_docker_osx_web(docker, vm, vm["config"])
         return
     if native_vm_state(vm) == "running":
-        webbrowser.open(f"http://127.0.0.1:{vm['config']['web_port']}/vnc.html?autoconnect=1&resize=scale")
+        port = vm["config"]["web_port"]
+        lan_u = f"http://{get_lan_ip()}:{port}/vnc.html?autoconnect=1&resize=scale" if vm["config"].get("lan_access") else None
+        open_url(f"http://127.0.0.1:{port}/vnc.html?autoconnect=1&resize=scale", lan_url=lan_u)
         return
     if is_ios_vm(vm):
         print(tr('[i] iOS sanal makineleri tarayıcı yerine yerel GPU penceresinde (Vulkan/OpenGL) açılır.'))
@@ -2499,14 +2541,16 @@ def open_web(docker, vm):
         if wsl_qemu_state(vm) != "running":
             print(tr('[!] Sistem çalışmıyor. Önce başlatın.'))
             return
-        webbrowser.open(f"http://127.0.0.1:{vm['config']['web_port']}/vnc.html?autoconnect=1&resize=scale")
+        port = vm["config"]["web_port"]
+        open_url(f"http://127.0.0.1:{port}/vnc.html?autoconnect=1&resize=scale")
         return
     name = get_container_name(vm)
     if container_state(docker, name) != "running":
         print(tr('[!] Sistem çalışmıyor. Önce başlatın.'))
         return
     port = get_published_port(docker, name, 8006) or vm["config"]["web_port"]
-    webbrowser.open(f"http://127.0.0.1:{port}")
+    lan_u = f"http://{get_lan_ip()}:{port}" if vm["config"].get("lan_access") else None
+    open_url(f"http://127.0.0.1:{port}", lan_url=lan_u)
 
 
 def update_image(docker, image):
@@ -2837,7 +2881,7 @@ def launch_wsl_qemu_vm(item, cfg, conn_choice="1"):
         url = f"http://127.0.0.1:{cfg['web_port']}/vnc.html?autoconnect=1&resize=scale"
         if conn_choice == "2" and open_local_vnc(cfg.get("vnc_port", DEFAULT_VNC_PORT), item["name"]):
             return True
-        webbrowser.open(url)
+        open_url(url)
         return True
 
     taken = set()
@@ -2924,7 +2968,7 @@ def launch_wsl_qemu_vm(item, cfg, conn_choice="1"):
         if conn_choice == "2" and open_local_vnc(cfg["vnc_port"], item["name"]):
             return True
         print(tr('\n[+] Başarılı! {} tarayıcınızda açılıyor: {}').format(item['name'], url))
-        webbrowser.open(url)
+        open_url(url)
     else:
         print(tr('\n[!] Web sunucusu zamanında yanıt vermedi. Kontrol için: docker logs {}').format(get_container_name(item)))
     return True
@@ -3298,7 +3342,7 @@ def launch_native_vm(item, cfg, conn_choice="1"):
         url = f"http://127.0.0.1:{cfg['web_port']}/vnc.html?autoconnect=1&resize=scale"
         if conn_choice == "2" and open_local_vnc(cfg.get("vnc_port", DEFAULT_VNC_PORT), item["name"]):
             return True
-        webbrowser.open(url)
+        open_url(url)
         return True
 
     docker = get_docker_cmd()
@@ -3391,7 +3435,7 @@ def launch_native_vm(item, cfg, conn_choice="1"):
             return True
     if web_url:
         print(tr('  Web: {}').format(web_url))
-        webbrowser.open(web_url)
+        open_url(web_url)
     else:
         subprocess.Popen(["open", f"vnc://127.0.0.1:{cfg['vnc_port']}"],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -3536,7 +3580,8 @@ def open_docker_osx_web(docker, item, cfg):
     else:
         close_lan_firewall_ports(get_vm_id(item))
     time.sleep(1)
-    webbrowser.open(url)
+    lan_u = f"http://{get_lan_ip()}:{web_port}" if lan else None
+    open_url(url, lan_url=lan_u)
 
 
 def launch_docker_osx(kvm_enabled, item, cfg, conn_choice="1"):
@@ -3781,10 +3826,22 @@ def launch_container(kvm_enabled, item, cfg, conn_choice="1", capture_errors=Fal
             else:
                 if open_local_vnc(vnc_port, item["name"]):
                     return
-        print(tr('\n[+] Başarılı! {} tarayıcınızda açılıyor: {}').format(item['name'], url))
-        if item["family"] != "windows":
-            print(tr('[i] Tarayıcıda ses almak için sağ üstteki: Settings -> Advanced -> Audio seçeneğini açın.'))
-        webbrowser.open(url)
+        lan_u = f"http://{get_lan_ip()}:{cfg['web_port']}" if lan else None
+        if is_headless():
+            open_url(url, lan_url=lan_u)
+            if item["family"] == "windows":
+                host_ip = get_lan_ip() if lan else "127.0.0.1"
+                print(f"    RDP: {host_ip}:{rdp_port} (Docker / admin)")
+            else:
+                host_ip = get_lan_ip() if lan else "127.0.0.1"
+                print(f"    VNC: {host_ip}:{vnc_port}")
+            if not lan:
+                print(f"    SSH Tüneli / Tunnel: ssh -L {cfg['web_port']}:127.0.0.1:{cfg['web_port']} <user>@<server>")
+        else:
+            print(tr('\n[+] Başarılı! {} tarayıcınızda açılıyor: {}').format(item['name'], url))
+            if item["family"] != "windows":
+                print(tr('[i] Tarayıcıda ses almak için sağ üstteki: Settings -> Advanced -> Audio seçeneğini açın.'))
+            open_url(url, lan_url=lan_u)
     else:
         print(tr('\n[!] Web sunucusu zamanında yanıt vermedi. Kontrol için: docker logs {}').format(container_name))
 
@@ -4393,11 +4450,13 @@ def get_dependency_status():
         if is_arm or has_brew or has_rdp:
             deps.append({"id": "rdp", "name": tr('Windows App / RDP İstemcisi'), "ok": has_rdp})
         return deps
-    return [
+    deps = [
         {"id": "docker", "name": "Docker", "ok": bool(shutil.which("docker"))},
         {"id": "kvm", "name": "KVM (/dev/kvm)", "ok": os.path.exists("/dev/kvm")},
-        {"id": "rdp", "name": "FreeRDP / Remmina", "ok": bool(find_rdp_bin())},
     ]
+    if not is_headless():
+        deps.append({"id": "rdp", "name": "FreeRDP / Remmina", "ok": bool(find_rdp_bin())})
+    return deps
 
 
 def get_vm_recommendations(specs):

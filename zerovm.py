@@ -1,4 +1,5 @@
 """ZeroVM komut satırı arayüzü (zerovm_core modülüne bağımlıdır)."""
+import argparse
 import ctypes
 import getpass
 import json
@@ -210,32 +211,39 @@ def setup_linux_environment(distro):
         except Exception:
             pass
 
-    print("[*] Sistem gereksinimleri kontrol ediliyor (Docker, QEMU, FreeRDP)...")
+    headless = is_headless()
+    print("[*] Sistem gereksinimleri kontrol ediliyor (Docker, QEMU{})...".format("" if headless else ", FreeRDP"))
     if not shutil.which("docker"):
         print(tr('[*] {} üzerinde Docker kuruluyor...').format(distro.capitalize()))
         if distro in ["ubuntu", "debian"]:
-            os.system(f"{sudo}apt-get update && {sudo}apt-get install -y docker.io qemu-kvm && ({sudo}apt-get install -y freerdp3-x11 || {sudo}apt-get install -y freerdp2-x11 || true)")
+            rdp_pkg = "" if headless else f" && ({sudo}apt-get install -y freerdp3-x11 || {sudo}apt-get install -y freerdp2-x11 || true)"
+            os.system(f"{sudo}DEBIAN_FRONTEND=noninteractive apt-get update && {sudo}DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io qemu-kvm{rdp_pkg}")
         elif distro == "arch":
-            os.system(f"{sudo}pacman -Sy --noconfirm docker qemu-base freerdp")
+            pkgs = "docker qemu-base" if headless else "docker qemu-base freerdp"
+            os.system(f"{sudo}pacman -Sy --noconfirm {pkgs}")
         elif distro == "fedora":
-            os.system(f"{sudo}dnf install -y docker qemu-kvm freerdp")
+            pkgs = "docker qemu-kvm" if headless else "docker qemu-kvm freerdp"
+            os.system(f"{sudo}dnf install -y {pkgs}")
         elif distro == "opensuse":
-            os.system(f"{sudo}zypper install -y docker qemu-kvm freerdp")
+            pkgs = "docker qemu-kvm" if headless else "docker qemu-kvm freerdp"
+            os.system(f"{sudo}zypper install -y {pkgs}")
         elif distro == "alpine":
             qpkg = "qemu-system-aarch64" if get_host_arch() == "arm64" else "qemu-system-x86_64"
-            os.system(f"{sudo}apk add --no-cache docker {qpkg} freerdp")
+            pkgs = f"docker {qpkg}" if headless else f"docker {qpkg} freerdp"
+            os.system(f"{sudo}apk add --no-cache {pkgs}")
         elif distro == "gentoo":
-            res = os.system(f"{sudo}emerge --noreplace app-containers/docker app-containers/docker-cli app-emulation/qemu net-misc/freerdp")
+            pkgs = "app-containers/docker app-containers/docker-cli app-emulation/qemu" + ("" if headless else " net-misc/freerdp")
+            res = os.system(f"{sudo}emerge --noreplace {pkgs}")
             if res != 0 or not shutil.which("docker"):
                 print(tr('\n[!] Gentoo üzerinde paket kurulumu USE flag onayı nedeniyle tamamlanamadı.'))
-                print("    1. sudo emerge --autounmask-write app-containers/docker app-containers/docker-cli app-emulation/qemu net-misc/freerdp")
+                print(f"    1. sudo emerge --autounmask-write {pkgs}")
                 print(tr('    2. sudo etc-update'))
-                print("    3. sudo emerge app-containers/docker app-containers/docker-cli app-emulation/qemu net-misc/freerdp")
+                print(f"    3. sudo emerge {pkgs}")
                 pause_and_exit(1)
         elif distro == "nixos":
             print(tr("[!] NixOS algılandı. configuration.nix içine 'virtualisation.docker.enable = true;' ve 'pkgs.freerdp' ekleyin."))
             pause_and_exit(1)
-    else:
+    elif not headless:
         install_linux_rdp_client(distro, sudo)
 
     if not shutil.which("docker"):
@@ -438,10 +446,12 @@ def ask_network_mode(item, cfg):
     if is_ios_vm(item):
         cfg["lan_access"] = False
         return
+    default_choice = "2" if is_headless() else "1"
     print(tr('\n--- Ağ Erişimi Seçin ---'))
     print(tr('  [1] Yalnızca Bu Bilgisayar (Localhost - 127.0.0.1)'))
     print(tr('  [2] Yerel Ağda Aç (LAN - Aynı modeme bağlı herkes erişebilir)'))
-    choice = input(tr('Seçiminiz [Varsayılan: 1]: ')).strip() or "1"
+    prompt = f"Seçiminiz [Varsayılan: {default_choice}]: " if get_lang() == "tr" else f"Your choice [Default: {default_choice}]: "
+    choice = input(prompt).strip() or default_choice
     cfg["lan_access"] = (choice == "2")
 
 
@@ -501,6 +511,9 @@ def install_custom_iso(kvm_enabled, total_cpu, total_ram):
         return
     default_cfg = assign_free_ports(load_vm_config(target, total_cpu, total_ram), get_installed_vms(total_cpu, total_ram))
     new_cfg = prompt_hardware_settings(target, total_cpu, total_ram, default_cfg, is_new_install=True)
+    if is_headless():
+        ask_network_mode(target, new_cfg)
+        save_vm_config(target, new_cfg)
     launch_container(kvm_enabled, target, new_cfg)
 
 
@@ -546,6 +559,9 @@ def install_new_menu(kvm_enabled, total_cpu, total_ram):
             print(tr('[!] UYARI: Çapraz mimari emülasyonu ({} -> {}) KVM olmadan TCG ile çalışır ve belirgin şekilde YAVAŞ olacaktır.').format(get_host_arch(), get_vm_arch(target)))
         default_cfg = assign_free_ports(load_vm_config(target, total_cpu, total_ram), get_installed_vms(total_cpu, total_ram))
         new_cfg = prompt_hardware_settings(target, total_cpu, total_ram, default_cfg, is_new_install=True)
+        if is_headless():
+            ask_network_mode(target, new_cfg)
+            save_vm_config(target, new_cfg)
         launch_container(kvm_enabled, target, new_cfg)
 
 
@@ -767,7 +783,7 @@ def language_menu():
         print(tr('[+] Dil değiştirildi: Türkçe') if choice == "1" else "[+] Language changed: English")
 
 
-def first_run_welcome_cli():
+def first_run_welcome_cli(non_interactive=False):
     if os.path.exists(core.ENV_READY_FLAG):
         return
     if os.path.isfile(core.WELCOME_DONE_FLAG):
@@ -779,12 +795,13 @@ def first_run_welcome_cli():
             os.remove(core.WELCOME_DONE_FLAG)
         except OSError:
             pass
-    print("\n=== Dil / Language ===")
-    print("  [1] Türkçe")
-    print("  [2] English")
-    lc = input("Seçiminiz / Choice [1-2]: ").strip()
-    if lc in ("1", "2"):
-        set_lang("tr" if lc == "1" else "en")
+    if not non_interactive:
+        print("\n=== Dil / Language ===")
+        print("  [1] Türkçe")
+        print("  [2] English")
+        lc = input("Seçiminiz / Choice [1-2]: ").strip()
+        if lc in ("1", "2"):
+            set_lang("tr" if lc == "1" else "en")
     specs = get_detailed_specs()
     deps = get_dependency_status()
     recs = get_vm_recommendations(specs)
@@ -803,18 +820,48 @@ def first_run_welcome_cli():
     for r in recs:
         mark = "✓" if r["ok"] else "!"
         print(f"  [{mark}] {r['name']}: {r['note']}")
-    print("\n" + tr('[4] Kurulum Konumu'))
-    chosen = input(tr('ZeroVM veri klasörü [Varsayılan: {}]: ').format(core.HOME_DIR)).strip()
-    if chosen:
-        set_home_dir(chosen)
-    if any(not d["ok"] for d in deps):
-        ans = input(tr('Eksik (✗) bağımlılıklar kurulup devam edilsin mi? (E/h): ')).strip().lower()
-        if ans in ("h", "n"):
-            pause_and_exit(0)
+    if not non_interactive:
+        print("\n" + tr('[4] Kurulum Konumu'))
+        chosen = input(tr('ZeroVM veri klasörü [Varsayılan: {}]: ').format(core.HOME_DIR)).strip()
+        if chosen:
+            set_home_dir(chosen)
+        if any(not d["ok"] for d in deps):
+            ans = input(tr('Eksik (✗) bağımlılıklar kurulup devam edilsin mi? (E/h): ')).strip().lower()
+            if ans in ("h", "n"):
+                pause_and_exit(0)
     os.makedirs(core.HOME_DIR, exist_ok=True)
 
 
+def parse_cli_args():
+    parser = argparse.ArgumentParser(description="ZeroVM - Universal VM Manager (TTY / Server CLI)")
+    parser.add_argument("--headless", action="store_true", help="Run in headless/TTY mode (no GUI or browser)")
+    parser.add_argument("--setup", action="store_true", help="Check and install host dependencies, then exit")
+    parser.add_argument("-y", "--yes", action="store_true", help="Non-interactive mode for --setup")
+    parser.add_argument("--list", action="store_true", help="List installed VMs and exit")
+    parser.add_argument("--start", metavar="VM", help="Start an installed VM by name or ID")
+    parser.add_argument("--stop", metavar="VM", help="Stop a running VM by name or ID")
+    parser.add_argument("--stop-all", action="store_true", help="Stop all running VMs")
+    parser.add_argument("--info", metavar="VM", help="Show detailed info for a VM")
+    parser.add_argument("--lan", action="store_true", help="Expose VM on LAN (0.0.0.0) when using --start")
+    parser.add_argument("--local", action="store_true", help="Bind VM to localhost (127.0.0.1) when using --start")
+    return parser.parse_args()
+
+
+def _find_installed_vm(query, total_cpu, total_ram):
+    q = (query or "").strip().lower()
+    for vm in get_installed_vms(total_cpu, total_ram):
+        if get_vm_id(vm).lower() == q or vm["name"].lower() == q or os.path.basename(vm["path"]).lower() == q:
+            return vm
+    for vm in get_installed_vms(total_cpu, total_ram):
+        if q in get_vm_id(vm).lower() or q in vm["name"].lower():
+            return vm
+    return None
+
+
 def main():
+    args = parse_cli_args()
+    if args.headless:
+        os.environ["ZEROVM_HEADLESS"] = "1"
     try:
         migrate_old_layout()
         print("==================================================")
@@ -825,7 +872,7 @@ def main():
         print(tr('[*] Ana Sistem : {} ({}) | Donanım: {} CPU, {} GB RAM').format(system.upper(), distro.capitalize(), total_cpu, total_ram))
         print(tr('[*] Veri Klasörü: {}').format(core.HOME_DIR))
 
-        first_run_welcome_cli()
+        first_run_welcome_cli(non_interactive=bool(args.setup and args.yes))
         if system == "windows":
             kvm = setup_windows_environment(max(4, total_ram // 2), max(2, total_cpu // 2))
         elif system == "linux":
@@ -836,6 +883,46 @@ def main():
             print(tr('[!] Desteklenmeyen işletim sistemi.'))
             pause_and_exit(1)
         docker = get_docker_cmd()
+
+        if args.setup:
+            print(tr('[+] Ortam hazır.'))
+            return
+        if args.list:
+            installed = get_installed_vms(total_cpu, total_ram)
+            if not installed:
+                print(tr("\n[i] Henüz kurulu bir işletim sistemi yok."))
+                return
+            for vm in installed:
+                c = vm["config"]
+                st = vm_state(docker, vm)
+                net = "LAN" if c.get("lan_access") else "Localhost"
+                print(f"- [{st}] {vm['name']} (id: {get_vm_id(vm)} | {c['ram_gb']}GB RAM, {c['cpu_cores']} CPU | Port:{c['web_port']} | {net})")
+            return
+        if args.stop_all:
+            stop_containers_menu(total_cpu, total_ram)
+            return
+        if args.start or args.stop or args.info:
+            target_q = args.start or args.stop or args.info
+            vm = _find_installed_vm(target_q, total_cpu, total_ram)
+            if not vm:
+                print(tr('Sistem bulunamadı.') + f" ({target_q})")
+                sys.exit(1)
+            if args.info:
+                print("\n" + vm_info(docker, vm))
+            elif args.stop:
+                power_action(docker, vm, "stop")
+            elif args.start:
+                if args.lan:
+                    vm["config"]["lan_access"] = True
+                    save_vm_config(vm, vm["config"])
+                elif args.local:
+                    vm["config"]["lan_access"] = False
+                    save_vm_config(vm, vm["config"])
+                elif is_headless() and "lan_access" not in vm["config"]:
+                    vm["config"]["lan_access"] = True
+                    save_vm_config(vm, vm["config"])
+                launch_container(kvm, vm, vm["config"], "1")
+            return
 
         def on_vm(func):
             def run():
@@ -919,6 +1006,8 @@ def main():
 
 
 def ask_connection(item, cfg):
+    if is_headless():
+        return "1"
     if is_ios_vm(item):
         print(tr('\n--- Bağlantı Yöntemi Seçin ---'))
         print("  [1] Normal (Vulkan / OpenGL)")

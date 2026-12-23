@@ -1,4 +1,5 @@
 """ZeroVM web arayüzü (zerovm_core modülüne bağımlıdır)."""
+import argparse
 import contextlib
 import http.server
 import json
@@ -50,14 +51,19 @@ core.STREAM_FN = stream
 
 def setup_linux():
     distro = get_os_info()[1]
+    headless = is_headless()
     if shutil.which("docker"):
         install = "true"
     elif distro in LINUX_PACKAGES:
         install = LINUX_PACKAGES[distro]
+        if headless and distro in ("ubuntu", "debian"):
+            install = "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io qemu-kvm"
+        elif headless:
+            install = install.replace(" freerdp", "")
     else:
         print(tr("[!] {}: otomatik kurulum yok. Docker'ı dağıtımınızın belgelerine göre kurun.").format(distro))
         return
-    if not shutil.which("pkexec"):
+    if not is_admin() and not shutil.which("pkexec"):
         print(tr("[!] 'pkexec' bulunamadı. İlk kurulumu terminalde zerovm.py ile yapın."))
         return
     script = f"""set -e
@@ -67,7 +73,8 @@ else rc-update add docker default; rc-service docker start; fi
 usermod -aG docker "$1"
 if getent group kvm >/dev/null; then usermod -aG kvm "$1"; fi
 """
-    if stream(["pkexec", "sh", "-c", script, "sh", getpass.getuser()]) == 0:
+    cmd = ["sh", "-c", script, "sh", getpass.getuser()] if is_admin() else ["pkexec", "sh", "-c", script, "sh", getpass.getuser()]
+    if stream(cmd) == 0:
         os.makedirs(core.HOME_DIR, exist_ok=True)
         with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
             f.write("ok")
@@ -878,7 +885,8 @@ const k=e.key.toLowerCase();if(k==='/'){e.preventDefault();document.getElementBy
 </html>"""
 
 
-TOKEN = secrets.token_urlsafe(24)
+TOKEN = os.environ.get("ZEROVM_WEB_TOKEN") or secrets.token_urlsafe(24)
+BIND_HOST = "127.0.0.1"
 
 
 LOCK = threading.Lock()
@@ -1358,10 +1366,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pass  # tarayıcı yanıtı beklemeden bağlantıyı kapattı (sekme kapatma, yenileme)
 
     def allowed(self, query):
-        # Yalnızca yerel adres + gizli anahtar: başka web siteleri komut gönderemesin.
+        # Yalnızca yerel adres (veya --host 0.0.0.0 ise herhangi bir Host) + gizli anahtar.
         host = (self.headers.get("Host") or "").split(":")[0]
         token = self.headers.get("X-Token") or query.get("token", "")
-        return host == "127.0.0.1" and secrets.compare_digest(token.encode(), TOKEN.encode())
+        host_ok = True if BIND_HOST == "0.0.0.0" else (host in ("127.0.0.1", "localhost", BIND_HOST))
+        return host_ok and secrets.compare_digest(token.encode(), TOKEN.encode())
 
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
@@ -1432,11 +1441,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(400, {"error": str(e)})
 
 
+def parse_web_args():
+    parser = argparse.ArgumentParser(description="ZeroVM Web Dashboard (Server / Desktop)")
+    parser.add_argument("--host", default=os.environ.get("ZEROVM_WEB_HOST", "127.0.0.1"),
+                        help="Bind address (use 0.0.0.0 for LAN/Homelab access)")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("ZEROVM_WEB_PORT", "0")),
+                        help="Listen port (default: 0 = random free port)")
+    parser.add_argument("--token", default="", help="Custom access token (or set ZEROVM_WEB_TOKEN)")
+    parser.add_argument("--no-browser", action="store_true", help="Do not open a local browser automatically")
+    parser.add_argument("--headless", action="store_true", help="Run in headless/TTY server mode")
+    return parser.parse_args()
+
+
 def main():
+    global BIND_HOST, TOKEN
+    args = parse_web_args()
+    if args.headless:
+        os.environ["ZEROVM_HEADLESS"] = "1"
+    if args.token:
+        TOKEN = args.token
+    BIND_HOST = args.host
     migrate_old_layout()
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    url = f"http://127.0.0.1:{server.server_port}/?token={TOKEN}"
-    print(tr("ZeroVM arayüzü: {}\nVeri klasörü: {}\nKapatmak için Ctrl+C veya arayüzdeki 'Çıkış' düğmesi.").format(url, core.HOME_DIR))
+    server = http.server.ThreadingHTTPServer((BIND_HOST, args.port), Handler)
+    local_url = f"http://127.0.0.1:{server.server_port}/?token={TOKEN}"
+    lan_url = f"http://{get_lan_ip()}:{server.server_port}/?token={TOKEN}" if BIND_HOST == "0.0.0.0" else ""
+    display_url = lan_url or local_url
+    print(tr("ZeroVM arayüzü: {}\nVeri klasörü: {}\nKapatmak için Ctrl+C veya arayüzdeki 'Çıkış' düğmesi.").format(display_url, core.HOME_DIR))
+    if lan_url and lan_url != local_url:
+        print(f"Localhost: {local_url}")
     _ensure_docker_in_path()
     with contextlib.redirect_stdout(LogWriter()):
         if not os.path.exists(core.ENV_READY_FLAG):
@@ -1467,7 +1499,8 @@ def main():
             run_job(lambda: ensure_docker(docker_cmd()))
         else:
             print(tr("[!] Docker bulunamadı. 'Ortamı Kur' düğmesine basın."))
-        webbrowser.open(url)
+        if not args.no_browser and not is_headless():
+            open_url(local_url, lan_url=lan_url or None)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
