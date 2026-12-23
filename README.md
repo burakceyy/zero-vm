@@ -34,6 +34,7 @@ It ships as **three files** (`zerovm_core.py`, `zerovm.py`, `zerovm_gui.py`) tha
 - [How each system runs](#how-each-system-runs)
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
+- [Server and homelab installation](#server-and-homelab-installation)
 - [Using the web interface](#using-the-web-interface)
 - [Using the terminal menu](#using-the-terminal-menu)
 - [How it works](#how-it-works)
@@ -186,13 +187,68 @@ python3 zerovm.py
 
 On Windows the terminal version asks for administrator permission by itself. On Linux it uses `sudo` where needed.
 
+**Ubuntu Server / Homelab / Headless (TTY, no GUI)**
+
+```bash
+chmod +x install.sh
+sudo ./install.sh --with-service --port 8090
+```
+
+- Installs only server dependencies (no X11/GUI packages), creates `zerovm` and `zerovm-web` commands, and optionally sets up a `zerovm-web.service` systemd unit accessible over your LAN.
+- Direct CLI flags: `zerovm --list`, `zerovm --start <name> --lan`, `zerovm --stop <name>`, `zerovm --info <name>`.
+- Headless web dashboard: `zerovm-web --host 0.0.0.0 --port 8090 --no-browser` (or `--token <secret>`).
+
 3. Choose **New system**, pick a platform, processor (x86 / ARM), bits (32 / 64) and version, adjust RAM / CPU / disk if you like and press **Create**. The image downloads and the machine boots.
 
 **After the first setup**
 
-- **Linux**: after a fresh Docker installation, log out and back in so your user is in the `docker` group.
+- **Mac / Windows / Desktop Linux**: after a fresh Docker installation on Linux, log out and back in so your user is in the `docker` group.
 - **Windows**: restart the computer once and open Docker Desktop.
 - **macOS**: run the setup once so Homebrew can provide QEMU, noVNC, websockify and FreeRDP. The first macOS installation has no installed disk, so it uses Docker; after it finishes, shut the system down and start it again to switch to native QEMU + HVF on Intel. Apple Silicon and non-macOS guests always use Docker.
+
+## Server and homelab installation
+
+ZeroVM automatically enters **headless / TTY mode** on Linux hosts when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set (or when `ZEROVM_HEADLESS=1` / `--headless` is used): it skips X11/GUI packages (`freerdp*-x11`, `xterm`), never launches a local browser or `xdg-open` in your SSH session, defaults new VMs to LAN access, and prints ready-to-use URLs and ports directly to the terminal.
+
+### Automated Ubuntu Server / Homelab setup (`install.sh`)
+
+```bash
+git clone https://github.com/burakceyy/zero-vm.git
+cd zero-vm
+chmod +x install.sh
+sudo ./install.sh --with-service --port 8090
+```
+
+What `install.sh` does (supports Ubuntu Server, Debian, Arch, Fedora, openSUSE, and Alpine):
+- Installs only headless server dependencies (`python3`, `curl`, `docker.io`/`docker`, `qemu-kvm`, `qemu-utils`).
+- Enables and starts the `docker` service and adds your user to the `docker` and `kvm` groups (log out and back in, or run `newgrp docker`, for group permissions to take effect).
+- Installs ZeroVM into `/opt/zerovm` and creates `/usr/local/bin/zerovm` and `/usr/local/bin/zerovm-web`.
+- With `--with-service`, generates a persistent token in `/etc/zerovm/zerovm-web.env`, creates and starts `zerovm-web.service` (`0.0.0.0:8090`), opens `8090/tcp` in `ufw` if active, and prints your LAN dashboard URL (`http://<server-ip>:8090/?token=<token>`).
+
+### Managing VMs from SSH / TTY
+
+```bash
+zerovm                            # Interactive TTY menu (LAN access by default)
+zerovm --list                     # List installed VMs, states, and ports
+zerovm --start ubuntu --lan       # Start a VM exposed on LAN (0.0.0.0)
+zerovm --start ubuntu --local     # Start a VM bound to 127.0.0.1 only
+zerovm --stop ubuntu              # Gracefully shut down a VM
+zerovm --stop-all                 # Shut down all running VMs
+zerovm --info ubuntu              # Show VM hardware, paths, and ports
+zerovm --setup --yes              # Non-interactive host dependency check/setup
+```
+
+### Headless Web Dashboard & SSH tunneling
+
+- **LAN mode (homelab):** `zerovm-web --host 0.0.0.0 --port 8090 --no-browser` (or `--token <secret>` / `ZEROVM_WEB_TOKEN`). Open the printed `http://<server-ip>:8090/?token=...` URL from any browser on your network.
+- **Local-only + SSH tunnel:** Keep `--host 127.0.0.1` (and `--local` on VMs) and forward the port from your workstation:
+  ```bash
+  ssh -L 8090:127.0.0.1:8090 -L 8006:127.0.0.1:8006 <user>@<server-ip>
+  ```
+- **Uninstall server binaries & systemd service** (keeps your VM data folder):
+  ```bash
+  sudo ./install.sh --uninstall
+  ```
 
 ## Using the web interface
 
@@ -559,6 +615,7 @@ Aynı veri klasörünü paylaşan **üç dosyadan** (`zerovm_core.py`, `zerovm.p
 - [Her sistem nasıl çalışır](#her-sistem-nasıl-çalışır)
 - [Gereksinimler](#gereksinimler)
 - [Hızlı başlangıç](#hızlı-başlangıç)
+- [Sunucu ve homelab kurulumu](#sunucu-ve-homelab-kurulumu)
 - [Web arayüzünü kullanma](#web-arayüzünü-kullanma)
 - [Terminal menüsünü kullanma](#terminal-menüsünü-kullanma)
 - [Nasıl çalışır](#nasıl-çalışır)
@@ -690,7 +747,7 @@ flowchart LR
 
 ## Hızlı başlangıç
 
-1. `zerovm.py` ve `zerovm_gui.py` dosyalarını aynı klasöre indirin.
+1. `zerovm_core.py`, `zerovm.py` ve `zerovm_gui.py` dosyalarını aynı klasöre indirin (sunucu kurulumu için `install.sh` dosyasını da ekleyin).
 2. Tercih ettiğiniz arayüzü başlatın.
 
 **Web arayüzü**
@@ -709,6 +766,17 @@ python3 zerovm.py
 
 Windows'ta terminal sürümü yönetici iznini kendisi ister. Linux'ta gerektiğinde `sudo` kullanır.
 
+**Ubuntu Server / Homelab / GUI Olmayan (TTY) Sistemler**
+
+```bash
+chmod +x install.sh
+sudo ./install.sh --with-service --port 8090
+```
+
+- Yalnızca sunucu bağımlılıklarını kurar (X11/GUI paketleri yüklemez), `zerovm` ve `zerovm-web` komutlarını ekler ve isteğe bağlı olarak yerel ağdan (LAN) erişilebilen `zerovm-web.service` systemd servisini kurar.
+- Doğrudan CLI parametreleri: `zerovm --list`, `zerovm --start <ad> --lan`, `zerovm --stop <ad>`, `zerovm --info <ad>`.
+- Başsız (headless) web paneli: `zerovm-web --host 0.0.0.0 --port 8090 --no-browser` (veya `--token <gizli_anahtar>`).
+
 3. **Yeni sistem**'i seçin; platformu, işlemciyi (x86 / ARM), biti (32 / 64) ve sürümü belirleyin, isterseniz RAM / CPU / disk değerlerini değiştirin ve **Oluştur**'a basın. İmaj iner ve makine açılır.
 
 **İlk kurulumdan sonra**
@@ -716,6 +784,50 @@ Windows'ta terminal sürümü yönetici iznini kendisi ister. Linux'ta gerektiğ
 - **Linux**: Docker'ı yeni kurduysanız oturumu kapatıp açın (kullanıcınızın `docker` grubuna girmesi için).
 - **Windows**: bilgisayarı bir kez yeniden başlatın ve Docker Desktop'ı açın.
 - **macOS**: kurulumu bir kez çalıştırın ki Homebrew QEMU, noVNC, websockify ve FreeRDP sağlasın. İlk macOS kurulumunda kurulu disk olmadığı için Docker kullanılır; kurulum bittikten sonra sistemi kapatıp yeniden başlatarak Intel'de yerel QEMU + HVF'ye geçin. Apple Silicon'da ve macOS dışı sistemlerde her zaman Docker kullanılır.
+
+## Sunucu ve homelab kurulumu
+
+ZeroVM, Linux üzerinde `DISPLAY` veya `WAYLAND_DISPLAY` bulunmadığında (ya da `ZEROVM_HEADLESS=1` / `--headless` kullanıldığında) otomatik olarak **başsız (headless / TTY) moda** geçer: X11/GUI paketlerini (`freerdp*-x11`, `xterm`) kurmaz, SSH oturumunda tarayıcı veya `xdg-open` açmaya çalışmaz, yeni sanal makinelerde varsayılan olarak LAN erişimini seçer ve bağlantı adreslerini doğrudan terminale yazar.
+
+### Ubuntu Server / Homelab otomatik kurulum (`install.sh`)
+
+```bash
+git clone https://github.com/burakceyy/zero-vm.git
+cd zero-vm
+chmod +x install.sh
+sudo ./install.sh --with-service --port 8090
+```
+
+`install.sh` betiğinin yaptıkları (Ubuntu Server, Debian, Arch, Fedora, openSUSE ve Alpine destekler):
+- Yalnızca sunucu bağımlılıklarını kurar (`python3`, `curl`, `docker.io`/`docker`, `qemu-kvm`, `qemu-utils`).
+- `docker` servisini etkinleştirip başlatır; kullanıcınızı `docker` ve `kvm` gruplarına ekler (izinlerin geçerli olması için oturumu kapatıp açın veya `newgrp docker` çalıştırın).
+- ZeroVM dosyalarını `/opt/zerovm` altına kopyalar; `/usr/local/bin/zerovm` ve `/usr/local/bin/zerovm-web` komutlarını oluşturur.
+- `--with-service` ile `/etc/zerovm/zerovm-web.env` içine kalıcı bir token üretir, `zerovm-web.service` systemd servisini (`0.0.0.0:8090`) başlatır, `ufw` aktifse `8090/tcp` portunu açar ve yerel ağdan bağlanacağınız adresi (`http://<sunucu-ip>:8090/?token=<token>`) ekrana yazar.
+
+### SSH / TTY üzerinden yönetim
+
+```bash
+zerovm                            # Etkileşimli TTY menüsü (varsayılan: LAN erişimi)
+zerovm --list                     # Kurulu sanal makineleri, durumları ve portları listeler
+zerovm --start ubuntu --lan       # Sanal makineyi LAN'a açık (0.0.0.0) başlatır
+zerovm --start ubuntu --local     # Sanal makineyi yalnızca 127.0.0.1 üzerinde başlatır
+zerovm --stop ubuntu              # Sanal makineyi güvenli şekilde kapatır
+zerovm --stop-all                 # Çalışan tüm sanal makineleri kapatır
+zerovm --info ubuntu              # Donanım, dizin ve port bilgilerini gösterir
+zerovm --setup --yes              # Etkileşimsiz bağımlılık kontrolü ve kurulumu yapar
+```
+
+### Headless Web Paneli ve SSH Tüneli
+
+- **LAN modu (homelab):** `zerovm-web --host 0.0.0.0 --port 8090 --no-browser` (veya `--token <gizli_anahtar>` / `ZEROVM_WEB_TOKEN`). Ekrana yazılan `http://<sunucu-ip>:8090/?token=...` adresini aynı ağdaki herhangi bir tarayıcıdan açabilirsiniz.
+- **Yalnızca Localhost + SSH tüneli:** `--host 127.0.0.1` (ve VM'lerde `--local`) kullanıp kendi bilgisayarınızdan port yönlendirmesi yapabilirsiniz:
+  ```bash
+  ssh -L 8090:127.0.0.1:8090 -L 8006:127.0.0.1:8006 <kullanici>@<sunucu-ip>
+  ```
+- **Sunucu kurulumunu ve systemd servisini kaldırma** (VM veri klasörünü korur):
+  ```bash
+  sudo ./install.sh --uninstall
+  ```
 
 ## Web arayüzünü kullanma
 
