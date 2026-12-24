@@ -210,22 +210,31 @@ sudo ./install.sh --with-service --port 8090
 
 ZeroVM automatically enters **headless / TTY mode** on Linux hosts when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set (or when `ZEROVM_HEADLESS=1` / `--headless` is used): it skips X11/GUI packages (`freerdp*-x11`, `xterm`), never launches a local browser or `xdg-open` in your SSH session, defaults new VMs to LAN access, and prints ready-to-use URLs and ports directly to the terminal.
 
-### Automated Ubuntu Server / Homelab setup (`install.sh`)
+### Automated Ubuntu Server / Homelab & Termux setup (`install.sh`)
 
+**One-command automatic install (Linux Server):**
+```bash
+curl -fsSL https://raw.githubusercontent.com/burakceyy/zero-vm/main/install.sh | sudo bash -s -- --auto
+```
+
+**One-command automatic install (Android Termux):**
+```bash
+curl -fsSL https://raw.githubusercontent.com/burakceyy/zero-vm/main/install.sh | bash -s -- --auto
+```
+
+**Or from a cloned repository:**
 ```bash
 git clone https://github.com/burakceyy/zero-vm.git
 cd zero-vm
 chmod +x install.sh
-sudo ./install.sh --with-service --port 8090
+sudo ./install.sh --auto --port 8090
 ```
 
-What `install.sh` does (supports Ubuntu Server, Debian, Arch, Fedora, openSUSE, and Alpine):
-- Installs only headless server dependencies (`python3`, `curl`, `docker.io`/`docker`, `qemu-kvm`, `qemu-utils`).
-- Enables and starts the `docker` service and adds your user to the `docker` and `kvm` groups (log out and back in, or run `newgrp docker`, for group permissions to take effect).
-- Installs ZeroVM into `/opt/zerovm` and creates `/usr/local/bin/zerovm` and `/usr/local/bin/zerovm-web`.
-- With `--with-service`, generates a persistent token in `/etc/zerovm/zerovm-web.env`, creates and starts `zerovm-web.service` (`0.0.0.0:8090`), opens `8090/tcp` in `ufw` if active, and prints your LAN dashboard URL (`http://<server-ip>:8090/?token=<token>`).
+What `install.sh` does (supports Ubuntu Server, Debian, Arch, Fedora, openSUSE, Alpine, and Android Termux):
+- **Linux Servers:** Installs only headless dependencies (`python3`, `curl`, `docker.io`/`docker`, `qemu-kvm`, `qemu-utils`), enables/starts Docker, adds your user to `docker` and `kvm` groups, installs into `/opt/zerovm`, creates `/usr/local/bin/zerovm` and `/usr/local/bin/zerovm-web`, and (with `--auto` / `--with-service`) starts `zerovm-web.service` (`0.0.0.0:8090`) and opens the firewall port (`ufw` / `firewall-cmd`).
+- **Android (Termux):** Automatically detects Termux, skips `sudo`/Docker, installs QEMU packages via `pkg`, creates `$PREFIX/bin/zerovm` and `$PREFIX/bin/zerovm-web`, and uses `/dev/kvm` automatically when rooted (`su`) or multi-threaded TCG otherwise.
 
-### Managing VMs from SSH / TTY
+### Managing VMs & Web UI from SSH / TTY
 
 ```bash
 zerovm                            # Interactive TTY menu (LAN access by default)
@@ -236,18 +245,23 @@ zerovm --stop ubuntu              # Gracefully shut down a VM
 zerovm --stop-all                 # Shut down all running VMs
 zerovm --info ubuntu              # Show VM hardware, paths, and ports
 zerovm --setup --yes              # Non-interactive host dependency check/setup
+zerovm --web --lan --port 8090    # Launch Web GUI accessible over LAN / external network
+zerovm --web --local --port 8090  # Launch Web GUI on localhost (for SSH tunneling)
+zerovm --web-url                  # Show active systemd Web GUI status and URLs
+zerovm --uninstall                # Completely uninstall ZeroVM (interactive confirmation)
 ```
 
-### Headless Web Dashboard & SSH tunneling
+### Headless Web Dashboard, HTTPS & Uninstalling
 
-- **LAN mode (homelab):** `zerovm-web --host 0.0.0.0 --port 8090 --no-browser` (or `--token <secret>` / `ZEROVM_WEB_TOKEN`). Open the printed `http://<server-ip>:8090/?token=...` URL from any browser on your network.
+- **LAN mode (homelab):** Headless mode automatically binds to `0.0.0.0` when `--host` is omitted (`zerovm-web --port 8090 --no-browser`). A persistent `web_token` is saved in `settings.json` unless `--token` / `ZEROVM_WEB_TOKEN` is specified.
+- **Optional HTTPS:** Pass `--ssl-cert <cert.pem> --ssl-key <key.pem>` (or `ZEROVM_SSL_CERT` / `ZEROVM_SSL_KEY`) to serve the dashboard over HTTPS.
 - **Local-only + SSH tunnel:** Keep `--host 127.0.0.1` (and `--local` on VMs) and forward the port from your workstation:
   ```bash
   ssh -L 8090:127.0.0.1:8090 -L 8006:127.0.0.1:8006 <user>@<server-ip>
   ```
-- **Uninstall server binaries & systemd service** (keeps your VM data folder):
+- **Uninstall server binaries, service & aliases** (add `--purge` to also delete all VMs, containers, images, and data):
   ```bash
-  sudo ./install.sh --uninstall
+  sudo /opt/zerovm/install.sh --uninstall --purge
   ```
 
 ## Using the web interface
@@ -789,22 +803,31 @@ sudo ./install.sh --with-service --port 8090
 
 ZeroVM, Linux üzerinde `DISPLAY` veya `WAYLAND_DISPLAY` bulunmadığında (ya da `ZEROVM_HEADLESS=1` / `--headless` kullanıldığında) otomatik olarak **başsız (headless / TTY) moda** geçer: X11/GUI paketlerini (`freerdp*-x11`, `xterm`) kurmaz, SSH oturumunda tarayıcı veya `xdg-open` açmaya çalışmaz, yeni sanal makinelerde varsayılan olarak LAN erişimini seçer ve bağlantı adreslerini doğrudan terminale yazar.
 
-### Ubuntu Server / Homelab otomatik kurulum (`install.sh`)
+### Ubuntu Server / Homelab ve Termux otomatik kurulum (`install.sh`)
 
+**Tek komutla otomatik kurulum (Linux Sunucu):**
+```bash
+curl -fsSL https://raw.githubusercontent.com/burakceyy/zero-vm/main/install.sh | sudo bash -s -- --auto
+```
+
+**Tek komutla otomatik kurulum (Android Termux):**
+```bash
+curl -fsSL https://raw.githubusercontent.com/burakceyy/zero-vm/main/install.sh | bash -s -- --auto
+```
+
+**Veya klonlanmış repodan:**
 ```bash
 git clone https://github.com/burakceyy/zero-vm.git
 cd zero-vm
 chmod +x install.sh
-sudo ./install.sh --with-service --port 8090
+sudo ./install.sh --auto --port 8090
 ```
 
-`install.sh` betiğinin yaptıkları (Ubuntu Server, Debian, Arch, Fedora, openSUSE ve Alpine destekler):
-- Yalnızca sunucu bağımlılıklarını kurar (`python3`, `curl`, `docker.io`/`docker`, `qemu-kvm`, `qemu-utils`).
-- `docker` servisini etkinleştirip başlatır; kullanıcınızı `docker` ve `kvm` gruplarına ekler (izinlerin geçerli olması için oturumu kapatıp açın veya `newgrp docker` çalıştırın).
-- ZeroVM dosyalarını `/opt/zerovm` altına kopyalar; `/usr/local/bin/zerovm` ve `/usr/local/bin/zerovm-web` komutlarını oluşturur.
-- `--with-service` ile `/etc/zerovm/zerovm-web.env` içine kalıcı bir token üretir, `zerovm-web.service` systemd servisini (`0.0.0.0:8090`) başlatır, `ufw` aktifse `8090/tcp` portunu açar ve yerel ağdan bağlanacağınız adresi (`http://<sunucu-ip>:8090/?token=<token>`) ekrana yazar.
+`install.sh` betiğinin yaptıkları (Ubuntu Server, Debian, Arch, Fedora, openSUSE, Alpine ve Android Termux destekler):
+- **Linux Sunucular:** Yalnızca sunucu bağımlılıklarını kurar (`python3`, `curl`, `docker.io`/`docker`, `qemu-kvm`, `qemu-utils`), Docker'ı başlatır, kullanıcınızı `docker` ve `kvm` gruplarına ekler, `/opt/zerovm` altına kurulum yapar, `/usr/local/bin/zerovm` ve `/usr/local/bin/zerovm-web` komutlarını oluşturur ve (`--auto` / `--with-service` ile) `zerovm-web.service` servisini (`0.0.0.0:8090`) başlatıp güvenlik duvarı portunu (`ufw` / `firewall-cmd`) açar.
+- **Android (Termux):** Termux'u otomatik algılar, `sudo`/Docker aramaz, `pkg` ile QEMU paketlerini kurar, `$PREFIX/bin/zerovm` ve `$PREFIX/bin/zerovm-web` komutlarını oluşturur; cihaz rootluysa `/dev/kvm` hızlandırmasını, değilse çok çekirdekli TCG emülasyonunu kullanır.
 
-### SSH / TTY üzerinden yönetim
+### SSH / TTY üzerinden yönetim ve Web GUI
 
 ```bash
 zerovm                            # Etkileşimli TTY menüsü (varsayılan: LAN erişimi)
@@ -815,18 +838,23 @@ zerovm --stop ubuntu              # Sanal makineyi güvenli şekilde kapatır
 zerovm --stop-all                 # Çalışan tüm sanal makineleri kapatır
 zerovm --info ubuntu              # Donanım, dizin ve port bilgilerini gösterir
 zerovm --setup --yes              # Etkileşimsiz bağımlılık kontrolü ve kurulumu yapar
+zerovm --web --lan --port 8090    # Web arayüzünü LAN / başka ağdan erişime açar
+zerovm --web --local --port 8090  # Web arayüzünü yalnızca localhost'ta başlatır (SSH tüneli için)
+zerovm --web-url                  # Aktif systemd Web GUI durumunu ve adreslerini gösterir
+zerovm --uninstall                # ZeroVM'i tamamen kaldırır (onay ister; -y ile onaysız)
 ```
 
-### Headless Web Paneli ve SSH Tüneli
+### Headless Web Paneli, HTTPS ve Kaldırma
 
-- **LAN modu (homelab):** `zerovm-web --host 0.0.0.0 --port 8090 --no-browser` (veya `--token <gizli_anahtar>` / `ZEROVM_WEB_TOKEN`). Ekrana yazılan `http://<sunucu-ip>:8090/?token=...` adresini aynı ağdaki herhangi bir tarayıcıdan açabilirsiniz.
+- **LAN modu (homelab):** Headless ortamda `--host` verilmezse otomatik olarak `0.0.0.0` dinlenir (`zerovm-web --port 8090 --no-browser`). `--token` / `ZEROVM_WEB_TOKEN` verilmediğinde kalıcı `web_token` değeri `settings.json` içinde saklanır.
+- **İsteğe bağlı HTTPS:** `--ssl-cert <cert.pem> --ssl-key <key.pem>` (veya `ZEROVM_SSL_CERT` / `ZEROVM_SSL_KEY`) ile panel HTTPS üzerinden sunulabilir.
 - **Yalnızca Localhost + SSH tüneli:** `--host 127.0.0.1` (ve VM'lerde `--local`) kullanıp kendi bilgisayarınızdan port yönlendirmesi yapabilirsiniz:
   ```bash
   ssh -L 8090:127.0.0.1:8090 -L 8006:127.0.0.1:8006 <kullanici>@<sunucu-ip>
   ```
-- **Sunucu kurulumunu ve systemd servisini kaldırma** (VM veri klasörünü korur):
+- **Tam kaldırma** (`--purge` ile tüm VM'ler, konteynerler, imajlar, alias'lar ve veri klasörü dahil silinir):
   ```bash
-  sudo ./install.sh --uninstall
+  sudo /opt/zerovm/install.sh --uninstall --purge
   ```
 
 ## Web arayüzünü kullanma
