@@ -9,6 +9,7 @@ import pathlib
 import platform
 import re
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -813,6 +814,17 @@ EN = {
     'Akıcı (yerel ARM64 KVM)': 'Smooth (native ARM64 KVM)',
     'Yavaş (TCG çapraz emülasyon / KVM kapalı)': 'Slow (TCG cross-emulation / KVM off)',
     '  2. İndirilen Docker imajları (dockurr/*, qemux/*)': '  2. Downloaded Docker images (dockurr/*, qemux/*)',
+    'Web Arayüzünü Başlat (GUI)': 'Start Web Interface (GUI)',
+    '\n--- Web Arayüzü (GUI) Erişim Modu ---': '\n--- Web Interface (GUI) Access Mode ---',
+    '  [1] Yalnızca Bu Bilgisayar (Localhost - 127.0.0.1 / SSH Tüneli)': '  [1] This Computer Only (Localhost - 127.0.0.1 / SSH Tunnel)',
+    '  [2] Yerel Ağ / Başka Ağdan Erişim (0.0.0.0 - LAN)': '  [2] Local / External Network Access (0.0.0.0 - LAN)',
+    'Seçiminiz [Varsayılan: {}]: ': 'Your choice [Default: {}]: ',
+    '  -> Web Arayüzü Portu [Varsayılan: {}]: ': '  -> Web Interface Port [Default: {}]: ',
+    '[*] Web arayüzü başlatılıyor (durdurmak için Ctrl+C)...': '[*] Starting web interface (press Ctrl+C to stop)...',
+    '\n[*] Web arayüzü durduruldu.': '\n[*] Web interface stopped.',
+    '[!] zerovm_gui.py bulunamadı.': '[!] zerovm_gui.py not found.',
+    '[i] Kayıtlı web token bulunamadı. Başlatmak için: zerovm --web --lan': '[i] No saved web token found. To start: zerovm --web --lan',
+    'Web Arayüzü Adresi (URL)': 'Web Interface Address (URL)',
 }
 
 
@@ -959,9 +971,48 @@ def get_docker_cmd():
     return ["sudo", "docker"]
 
 
+def is_android_host():
+    return bool(
+        os.environ.get("TERMUX_VERSION")
+        or os.environ.get("ANDROID_ROOT")
+        or os.path.isdir("/data/data/com.termux/files/usr")
+    )
+
+
+def has_android_root():
+    if not is_android_host():
+        return False
+    if os.geteuid() == 0:
+        return True
+    su = shutil.which("su")
+    if not su:
+        return False
+    try:
+        return subprocess.run([su, "-c", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except Exception:
+        return False
+
+
+def check_android_kvm():
+    if not is_android_host():
+        return False
+    if os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK):
+        return True
+    if os.path.exists("/dev/kvm") and has_android_root():
+        su = shutil.which("su")
+        if su:
+            subprocess.run([su, "-c", "chmod 666 /dev/kvm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            return os.access("/dev/kvm", os.R_OK | os.W_OK) or (
+                subprocess.run([su, "-c", "test -e /dev/kvm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+            )
+    return False
+
+
 def get_os_info():
     system = platform.system().lower()
     distro = "unknown"
+    if is_android_host():
+        return "linux", "termux"
     if system == "linux" and os.path.exists("/etc/os-release"):
         with open("/etc/os-release", encoding="utf-8", errors="ignore") as f:
             content = f.read().lower()
@@ -1891,6 +1942,8 @@ def vm_state(docker, vm):
         return ios_vm_state(vm)
     if is_wsl_qemu_vm(vm):
         return wsl_qemu_state(vm)
+    if is_android_host():
+        return "running" if _native_read_pid(vm, NATIVE_QEMU_PID) else ""
     return container_state(docker, get_container_name(vm))
 
 
@@ -2293,30 +2346,20 @@ def power_action(docker, vm, action):
                 pass
         print("[+] Tamam.")
         return True
-    if is_wsl_qemu_vm(vm):
+    if is_android_host():
         if action in ("pause", "unpause"):
-            print(tr('[i] Duraklatma/Devam Ettirme WSL2 KVM VM için desteklenmiyor.'))
+            print(tr('[i] Duraklatma/Devam Ettirme Termux QEMU için desteklenmiyor.'))
             return False
-        print(f"[*] {vm['name']} {messages[action]}...")
-        distro = vm.get("config", {}).get("wsl_distro") or find_wsl_kvm_distro()
-        sig = "-9" if action == "kill" else "-15"
-        if distro:
-            for fn in ("qemu.pid", "ws.pid", "wsl.pid"):
-                pf = os.path.join(vm["path"], fn)
-                if os.path.isfile(pf):
-                    try:
-                        with open(pf, "r", encoding="utf-8") as f:
-                            pid = f.read().strip()
-                        if pid.isdigit():
-                            subprocess.run(["wsl", "-d", distro, "-u", "root", "kill", sig, pid],
-                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    except Exception:
-                        pass
-                    try:
-                        os.remove(pf)
-                    except OSError:
-                        pass
-        print("[+] Tamam.")
+        pid = _native_read_pid(vm, NATIVE_QEMU_PID)
+        if pid:
+            try:
+                os.kill(pid, signal.SIGKILL if action == "kill" else signal.SIGTERM)
+            except OSError:
+                if has_android_root() and shutil.which("su"):
+                    sig = "-9" if action == "kill" else "-15"
+                    subprocess.run(["su", "-c", f"kill {sig} {pid}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _native_clear_pids(vm)
+        print(tr('[+] Tamam.'))
         return True
     print(f"[*] {vm['name']} {messages[action]}...")
     res = subprocess.run(docker + [action, get_container_name(vm)], capture_output=True, text=True)
@@ -2408,7 +2451,7 @@ def open_folder(path):
 def backup_vm(docker, vm, dest):
     if disk_in_container(vm):
         return False
-    if (vm_state(docker, vm) if is_arm32(vm) else container_state(docker, get_container_name(vm))) in ("running", "paused", "restarting"):
+    if vm_state(docker, vm) in ("running", "paused", "restarting"):
         print(tr('[!] Yedek almadan önce sistemi kapatın.'))
         return False
     src, dest = os.path.abspath(vm["path"]), os.path.abspath(dest)
@@ -2499,6 +2542,9 @@ def show_logs(docker, vm):
                 pass
         print(tr('(günlük boş)'))
         return
+    if is_android_host():
+        native_logs(vm)
+        return
     res = subprocess.run(docker + ["logs", "--tail", "60", get_container_name(vm)],
                          capture_output=True, text=True, errors="replace")
     print((res.stdout + res.stderr).strip() or tr('(günlük boş)'))
@@ -2543,6 +2589,17 @@ def open_web(docker, vm):
             return
         port = vm["config"]["web_port"]
         open_url(f"http://127.0.0.1:{port}/vnc.html?autoconnect=1&resize=scale")
+        return
+    if is_android_host():
+        if not _native_read_pid(vm, NATIVE_QEMU_PID):
+            print(tr('[!] Sistem çalışmıyor. Önce başlatın.'))
+            return
+        port = vm["config"]["web_port"]
+        if native_websockify_path() and native_novnc_dir():
+            lan_u = f"http://{get_lan_ip()}:{port}/vnc.html?autoconnect=1&resize=scale" if vm["config"].get("lan_access") else None
+            open_url(f"http://127.0.0.1:{port}/vnc.html?autoconnect=1&resize=scale", lan_url=lan_u)
+        else:
+            print(tr('[i] VNC adresi: 127.0.0.1:{}').format(vm["config"].get("vnc_port", DEFAULT_VNC_PORT)))
         return
     name = get_container_name(vm)
     if container_state(docker, name) != "running":
@@ -3149,7 +3206,7 @@ def _native_extract_args(docker, item, cfg):
         extra_qemu_args = build_docker_qemu_args(cfg, item)
         if extra_qemu_args:
             cmd.extend(["-e", f"ARGUMENTS={extra_qemu_args}"])
-        container_path = bind_dir + os.pathsep + os.environ.get("PATH", "")
+        container_path = "/opt/zerovm-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         cmd.extend(["-e", f"PATH={container_path}",
                     "-e", "KVM=N", "-e", "SHUTDOWN=N", "-e", "TIMEOUT=1"])
         cmd.append(item["image"])
@@ -3631,6 +3688,95 @@ def launch_docker_osx(kvm_enabled, item, cfg, conn_choice="1"):
     open_docker_osx_web(docker, item, cfg)
 
 
+def launch_termux_qemu_vm(item, cfg, conn_choice="1"):
+    """Android (Termux) host üzerinde Docker olmadan doğrudan QEMU ile sanal makine başlatır."""
+    storage_dir = cfg["storage_dir"]
+    os.makedirs(storage_dir, exist_ok=True)
+    vm_arch = get_vm_arch(item, cfg)
+    host_arch = get_host_arch()
+    qbin = "qemu-system-aarch64" if vm_arch == "arm64" else ("qemu-system-arm" if vm_arch == "arm32" else ("qemu-system-i386" if vm_arch == "i386" else "qemu-system-x86_64"))
+    qemu = shutil.which(qbin) or (shutil.which("qemu-system-x86_64") if vm_arch == "i386" else "")
+    if not qemu:
+        print(tr('[!] {} bulunamadı. Termux için: pkg install qemu-system-x86-64-headless qemu-system-aarch64-headless qemu-utils').format(qbin))
+        return False
+
+    if _native_read_pid({"path": storage_dir, "config": cfg}, NATIVE_QEMU_PID):
+        print(tr('\n[i] {} zaten çalışıyor, yalnızca bağlanılacak. Yeni ayarlar, durdurup tekrar başlatınca geçerli olur.').format(item['name']))
+        open_web(None, {"path": storage_dir, "config": cfg, "family": item["family"], "name": item["name"]})
+        return True
+
+    taken = set()
+    cfg.setdefault("vnc_port", DEFAULT_VNC_PORT + 1)
+    for key in ("web_port", "vnc_port"):
+        port = free_port(cfg[key], taken)
+        cfg[key] = port
+        taken.add(port)
+    save_vm_config(item, cfg)
+
+    iso_path = None
+    if item["family"] == "android":
+        iso_path = ensure_android_iso(item, storage_dir)
+    elif str(item.get("version", "")).startswith(("http://", "https://")):
+        iso_path = ensure_url_boot_iso(item, storage_dir)
+
+    disk_path = os.path.join(storage_dir, "data.qcow2")
+    if not os.path.isfile(disk_path):
+        qimg = shutil.which("qemu-img")
+        if qimg:
+            subprocess.run([qimg, "create", "-f", "qcow2", disk_path, f"{cfg.get('disk_gb', 16)}G"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+    use_kvm = check_android_kvm() and arch_native(vm_arch, host_arch)
+    lan = bool(cfg.get("lan_access"))
+    bind_host = "0.0.0.0" if lan else "127.0.0.1"
+    vnc_disp = max(0, int(cfg["vnc_port"]) - 5900)
+    threads = max(1, int(cfg.get("cpu_cores", 2)))
+    machine = cfg.get("machine_type") or ("virt" if vm_arch in ("arm64", "arm32") else "q35")
+    cpu_type = cfg.get("cpu_type") or ("host" if use_kvm else ("cortex-a57" if vm_arch == "arm64" else "max"))
+    accel = "kvm" if use_kvm else "tcg,thread=multi"
+
+    cmd = [
+        qemu, "-accel", accel, "-machine", machine, "-cpu", cpu_type,
+        "-smp", str(threads), "-m", f"{int(cfg.get('ram_gb', 2))}G",
+        "-drive", f"file={disk_path},if=virtio,format=qcow2",
+        "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
+        "-vnc", f"{bind_host}:{vnc_disp}",
+        "-pidfile", os.path.join(storage_dir, NATIVE_QEMU_PID),
+    ]
+    if iso_path and os.path.isfile(iso_path):
+        cmd.extend(["-cdrom", iso_path, "-boot", "d"])
+    extra_args = (cfg.get("qemu_args") or "").strip()
+    if extra_args:
+        cmd.extend(extra_args.split())
+
+    _native_clear_pids({"path": storage_dir})
+    ws = native_websockify_path()
+    novnc = native_novnc_dir()
+    if ws and novnc:
+        ws_log = open(os.path.join(storage_dir, NATIVE_WS_LOG), "ab")
+        ws_bind = f"{bind_host}:{cfg['web_port']}"
+        ws_proc = subprocess.Popen([ws, "--web", novnc, ws_bind, f"127.0.0.1:{cfg['vnc_port']}"],
+                                   stdout=ws_log, stderr=ws_log, start_new_session=True)
+        try:
+            with open(os.path.join(storage_dir, NATIVE_WS_PID), "w", encoding="utf-8") as f:
+                f.write(str(ws_proc.pid))
+        except OSError:
+            pass
+
+    log = open(os.path.join(storage_dir, NATIVE_LOG), "wb")
+    if use_kvm and not os.access("/dev/kvm", os.R_OK | os.W_OK) and has_android_root():
+        cmd = ["su", "-c", " ".join(f"'{a}'" for a in cmd)]
+    subprocess.Popen(cmd, stdout=log, stderr=log, start_new_session=True)
+    speed_note = "KVM (Root Hızlandırma)" if use_kvm else "TCG (Çok Çekirdek)"
+    print(f"[+] {item['name']} Termux QEMU ile başlatıldı ({speed_note}).")
+    print(f"    VNC: {get_lan_ip() if lan else '127.0.0.1'}:{cfg['vnc_port']}")
+    if ws and novnc:
+        url = f"http://127.0.0.1:{cfg['web_port']}/vnc.html?autoconnect=1&resize=scale"
+        lan_u = f"http://{get_lan_ip()}:{cfg['web_port']}/vnc.html?autoconnect=1&resize=scale" if lan else None
+        open_url(url, lan_url=lan_u)
+    return True
+
+
 def launch_container(kvm_enabled, item, cfg, conn_choice="1", capture_errors=False):
     if item.get("engine") == "docker-osx":
         launch_docker_osx(kvm_enabled, item, cfg, conn_choice)
@@ -3643,6 +3789,9 @@ def launch_container(kvm_enabled, item, cfg, conn_choice="1", capture_errors=Fal
         return
     if is_wsl_qemu_vm(item):
         launch_wsl_qemu_vm(item, cfg, conn_choice=conn_choice)
+        return
+    if is_android_host():
+        launch_termux_qemu_vm(item, cfg, conn_choice=conn_choice)
         return
     docker = get_docker_cmd()
     container_name = get_container_name(item)
@@ -3932,8 +4081,65 @@ def remove_vm(docker, vm):
     return True
 
 
-def uninstall_all(docker, installed):
+def _uninstall_linux_server_files(interactive=False):
+    if not sys.platform.startswith("linux"):
+        return
+    has_sys = any(os.path.lexists(p) for p in (
+        "/etc/systemd/system/zerovm-web.service",
+        "/usr/local/bin/zerovm",
+        "/usr/local/bin/zerovm-web",
+        "/etc/zerovm",
+        "/opt/zerovm",
+    ))
+    if not has_sys:
+        return
+    install_dir = "/opt/zerovm"
+    if os.path.isfile("/usr/local/bin/zerovm"):
+        try:
+            with open("/usr/local/bin/zerovm", "r", encoding="utf-8", errors="ignore") as f:
+                m = re.search(r'exec python3 "([^"]+)/zerovm\.py"', f.read())
+                if m:
+                    install_dir = m.group(1)
+        except OSError:
+            pass
+    old_port = ""
+    if os.path.isfile("/etc/zerovm/zerovm-web.env"):
+        try:
+            with open("/etc/zerovm/zerovm-web.env", "r", encoding="utf-8", errors="ignore") as f:
+                m = re.search(r'^ZEROVM_WEB_PORT=(\d+)', f.read(), re.M)
+                if m:
+                    old_port = m.group(1)
+        except OSError:
+            pass
+    script = (
+        "if command -v systemctl >/dev/null 2>&1; then "
+        "systemctl disable --now zerovm-web.service 2>/dev/null || true; "
+        "rm -f /etc/systemd/system/zerovm-web.service; "
+        "systemctl daemon-reload 2>/dev/null || true; fi; "
+        + (f"if command -v ufw >/dev/null 2>&1; then ufw delete allow {old_port}/tcp >/dev/null 2>&1 || true; fi; " if old_port else "")
+        + f"rm -rf /usr/local/bin/zerovm /usr/local/bin/zerovm-web /etc/profile.d/zerovm.sh /etc/zerovm '{install_dir}'"
+    )
+    if is_admin():
+        subprocess.run(["sh", "-c", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        return
+    if shutil.which("sudo"):
+        if interactive:
+            print(tr('[*] Sistem servisi ve /usr/local/bin dosyaları için yönetici izni isteniyor...'))
+            rc = subprocess.run(["sudo", "sh", "-c", script], check=False).returncode
+            if rc == 0:
+                return
+        elif subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            subprocess.run(["sudo", "-n", "sh", "-c", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            return
+    print(tr('[i] Sistem genelindeki kurulum dosyalarını kaldırmak için: sudo rm -rf /usr/local/bin/zerovm /usr/local/bin/zerovm-web /etc/zerovm /etc/systemd/system/zerovm-web.service {}').format(install_dir))
+
+
+def uninstall_all(docker, installed, interactive=False):
     """ZeroVM klasöründeki her şeyi, konteynerleri ve imajları siler. Docker kapalıysa dosyalar yine silinir."""
+    for vm in installed:
+        if (is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm) or native_vm_state(vm) == "running") and vm_state(docker, vm) == "running":
+            power_action(docker, vm, "kill")
+    _uninstall_linux_server_files(interactive=interactive)
     online = docker if docker_usable(docker) else None
     if online:
         print("\n[*] Konteynerler temizleniyor...")
@@ -3955,7 +4161,7 @@ def uninstall_all(docker, installed):
         print(f"[*] Siliniyor: {path}")
         if not remove_tree(path, online):
             failed.append(path)
-    for root in [DEFAULT_STORAGE_ROOT, SHARED_ROOT, SNAPSHOT_ROOT, BACKUP_ROOT, ICON_ROOT] + [o for o, _ in OLD_DIRS]:
+    for root in [DEFAULT_STORAGE_ROOT, SHARED_ROOT, SNAPSHOT_ROOT, BACKUP_ROOT, ICON_ROOT, TOOLS_ROOT] + [o for o, _ in OLD_DIRS]:
         if os.path.lexists(root):
             print(f"[*] Siliniyor: {root}")
             if not remove_tree(root, online):
@@ -4380,6 +4586,13 @@ def get_detailed_specs():
             pass
         kvm_ok = check_macos_hvf() or check_docker_kvm()
     else:
+        if is_android_host():
+            os_label = f"Android Termux ({platform.machine()})"
+            kvm_ok = check_android_kvm()
+            return {
+                "os": os_label, "cpu_name": cpu_name, "cpu_cores": cpu_cores,
+                "ram_gb": ram_gb, "gpu_name": gpu_name, "kvm": kvm_ok, "arch": get_host_arch(), "home_dir": HOME_DIR
+            }
         try:
             with open("/proc/cpuinfo", encoding="utf-8", errors="ignore") as f:
                 for line in f:
@@ -4450,6 +4663,14 @@ def get_dependency_status():
         if is_arm or has_brew or has_rdp:
             deps.append({"id": "rdp", "name": tr('Windows App / RDP İstemcisi'), "ok": has_rdp})
         return deps
+    if is_android_host():
+        q_ok = bool(shutil.which("qemu-system-aarch64") or shutil.which("qemu-system-x86_64"))
+        return [
+            {"id": "qemu", "name": "QEMU (Termux)", "ok": q_ok},
+            {"id": "qemu_img", "name": "qemu-img", "ok": bool(shutil.which("qemu-img"))},
+            {"id": "root", "name": "Root (su - KVM hızlandırma)", "ok": has_android_root()},
+            {"id": "kvm", "name": "KVM (/dev/kvm)", "ok": check_android_kvm()},
+        ]
     deps = [
         {"id": "docker", "name": "Docker", "ok": bool(shutil.which("docker"))},
         {"id": "kvm", "name": "KVM (/dev/kvm)", "ok": os.path.exists("/dev/kvm")},

@@ -7,30 +7,38 @@ INSTALL_DIR="/opt/zerovm"
 WEB_PORT="8090"
 WITH_SERVICE="ask"
 UNINSTALL=0
+PURGE=0
+AUTO_YES=0
 ZEROVM_HOME_CUSTOM=""
+REPO_RAW="https://raw.githubusercontent.com/burakceyy/zero-vm/main"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --with-service) WITH_SERVICE="yes"; shift ;;
         --no-service)   WITH_SERVICE="no"; shift ;;
+        --auto|-y|--yes) AUTO_YES=1; [[ "$WITH_SERVICE" == "ask" ]] && WITH_SERVICE="yes"; shift ;;
         --port)         WEB_PORT="${2:-8090}"; shift 2 ;;
         --dir)          INSTALL_DIR="${2:-/opt/zerovm}"; shift 2 ;;
         --home)         ZEROVM_HOME_CUSTOM="${2:-}"; shift 2 ;;
         --uninstall)    UNINSTALL=1; shift ;;
+        --purge)        PURGE=1; shift ;;
         -h|--help)
             cat <<'EOF'
 ZeroVM Server / Homelab Installer
 
 Usage:
   sudo ./install.sh [options]
+  curl -fsSL https://raw.githubusercontent.com/burakceyy/zero-vm/main/install.sh | sudo bash
 
 Options:
+  --auto, -y, --yes  Fully automatic non-interactive install (enables web service)
   --with-service     Install and enable zerovm-web systemd service (LAN Web UI)
   --no-service       Skip systemd service installation
   --port <port>      Port for zerovm-web service (default: 8090)
   --dir <path>       Install directory (default: /opt/zerovm)
   --home <path>      Data directory for VMs (ZEROVM_HOME)
-  --uninstall        Remove ZeroVM binaries and systemd service (keeps VM data)
+  --uninstall        Remove ZeroVM binaries, aliases and systemd service
+  --purge            With --uninstall, also remove all VMs, containers, images and data
 EOF
             exit 0
             ;;
@@ -41,38 +49,102 @@ EOF
     esac
 done
 
-if [[ "$(id -u)" -ne 0 ]]; then
-    if command -v sudo >/dev/null 2>&1; then
+IS_TERMUX=0
+if [[ -n "${TERMUX_VERSION:-}" || -d "/data/data/com.termux/files/usr" ]]; then
+    IS_TERMUX=1
+    BIN_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"
+    [[ "$INSTALL_DIR" == "/opt/zerovm" ]] && INSTALL_DIR="${PREFIX:-/data/data/com.termux/files/usr}/opt/zerovm"
+else
+    BIN_DIR="/usr/local/bin"
+fi
+
+if [[ "$IS_TERMUX" -eq 0 && "$(id -u)" -ne 0 ]]; then
+    if command -v sudo >/dev/null 2>&1 && [[ -f "${0:-}" ]]; then
         exec sudo -E bash "$0" "$@"
     fi
     echo "[!] Please run as root or with sudo."
     exit 1
 fi
 
+if [[ "$IS_TERMUX" -eq 1 ]]; then
+    TARGET_USER="$(id -un)"
+    TARGET_HOME="$HOME"
+else
+    TARGET_USER="${SUDO_USER:-root}"
+    TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+    if [[ -z "$TARGET_HOME" ]]; then
+        TARGET_HOME="/root"
+    fi
+fi
+ZEROVM_HOME_VAL="${ZEROVM_HOME_CUSTOM:-$TARGET_HOME/ZeroVM}"
+
 if [[ "$UNINSTALL" -eq 1 ]]; then
     echo "[*] Removing ZeroVM server installation..."
+    if [[ "$IS_TERMUX" -eq 0 && "$INSTALL_DIR" == "/opt/zerovm" && -f "$BIN_DIR/zerovm" ]]; then
+        DETECTED_DIR="$(sed -n 's|^exec python3 "\(.*\)/zerovm\.py".*|\1|p' "$BIN_DIR/zerovm" | head -n1)"
+        [[ -n "$DETECTED_DIR" ]] && INSTALL_DIR="$DETECTED_DIR"
+    fi
+    if [[ -z "$ZEROVM_HOME_CUSTOM" && -f /etc/zerovm/zerovm-web.env ]]; then
+        ENV_HOME="$(sed -n 's|^ZEROVM_HOME=||p' /etc/zerovm/zerovm-web.env | head -n1)"
+        [[ -n "$ENV_HOME" ]] && ZEROVM_HOME_VAL="$ENV_HOME"
+    fi
+    OLD_PORT=""
+    if [[ -f /etc/zerovm/zerovm-web.env ]]; then
+        OLD_PORT="$(sed -n 's|^ZEROVM_WEB_PORT=||p' /etc/zerovm/zerovm-web.env | head -n1)"
+    fi
     if command -v systemctl >/dev/null 2>&1; then
         systemctl disable --now zerovm-web.service 2>/dev/null || true
         rm -f /etc/systemd/system/zerovm-web.service
         systemctl daemon-reload 2>/dev/null || true
     fi
-    rm -f /usr/local/bin/zerovm /usr/local/bin/zerovm-web
-    rm -rf "$INSTALL_DIR" /etc/zerovm
-    echo "[+] Uninstalled ZeroVM binaries and service (VM data folder was kept)."
+    if [[ -n "$OLD_PORT" ]]; then
+        if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "active"; then
+            ufw delete allow "$OLD_PORT/tcp" >/dev/null 2>&1 || true
+        elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+            firewall-cmd --permanent --remove-port="$OLD_PORT/tcp" >/dev/null 2>&1 || true
+            firewall-cmd --reload >/dev/null 2>&1 || true
+        fi
+    fi
+    rm -f "$BIN_DIR/zerovm" "$BIN_DIR/zerovm-web"
+    [[ "$IS_TERMUX" -eq 0 ]] && rm -f /etc/profile.d/zerovm.sh && rm -rf /etc/zerovm
+    rm -rf "$INSTALL_DIR"
+    for rc_file in "$TARGET_HOME/.bashrc" "$TARGET_HOME/.zshrc" "$TARGET_HOME/.profile"; do
+        if [[ -f "$rc_file" ]] && grep -qE "alias (zerovm|zerovm-web|zvm)=" "$rc_file" 2>/dev/null; then
+            sed -i.bak -E '/^alias (zerovm|zerovm-web|zvm)=/d' "$rc_file" && rm -f "${rc_file}.bak"
+        fi
+    done
+
+    if [[ "$PURGE" -eq 0 && "$AUTO_YES" -eq 0 && -t 0 ]]; then
+        read -r -p "[?] Also remove all VMs, Docker containers/images, and data folder ($ZEROVM_HOME_VAL)? [y/N]: " ans
+        if [[ "$ans" =~ ^[YyEe]$ ]]; then
+            PURGE=1
+        fi
+    elif [[ "$AUTO_YES" -eq 1 ]]; then
+        PURGE=1
+    fi
+    if [[ "$PURGE" -eq 1 ]]; then
+        echo "[*] Removing all ZeroVM containers, images, and data ($ZEROVM_HOME_VAL)..."
+        if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+            docker ps -a --filter "name=zerovm-" --format "{{.Names}}" | xargs -r docker rm -f >/dev/null 2>&1 || true
+            docker rmi -f dockurr/macos:latest dockurr/windows:latest dockurr/windows-arm:latest qemux/qemu:latest qemux/qemu-arm:latest sickcodes/docker-osx:latest >/dev/null 2>&1 || true
+        fi
+        rm -rf "$ZEROVM_HOME_VAL" "$TARGET_HOME/.zerovm_home"
+        echo "[+] Completely removed ZeroVM, service, containers, images, and VM data."
+    else
+        echo "[+] Uninstalled ZeroVM binaries and service (VM data folder kept: $ZEROVM_HOME_VAL)."
+    fi
     exit 0
 fi
 
-TARGET_USER="${SUDO_USER:-root}"
-TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
-if [[ -z "$TARGET_HOME" ]]; then
-    TARGET_HOME="/root"
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]:-}" ]]; then
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
-ZEROVM_HOME_VAL="${ZEROVM_HOME_CUSTOM:-$TARGET_HOME/ZeroVM}"
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 detect_distro() {
-    if [[ -f /etc/os-release ]]; then
+    if [[ "$IS_TERMUX" -eq 1 ]]; then
+        echo "termux"
+    elif [[ -f /etc/os-release ]]; then
         . /etc/os-release
         echo "${ID:-unknown}" | tr '[:upper:]' '[:lower:]'
     else
@@ -90,7 +162,9 @@ install_packages() {
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
             apt-get install -y python3 curl ca-certificates docker.io qemu-kvm qemu-utils || \
-                apt-get install -y python3 curl ca-certificates docker.io qemu-system-x86 qemu-utils
+                apt-get install -y python3 curl ca-certificates docker.io qemu-system-x86 qemu-utils || \
+                apt-get install -y python3 curl ca-certificates docker.io qemu-utils || \
+                apt-get install -y python3 curl ca-certificates docker.io
             ;;
         arch|manjaro|endeavouros|cachyos)
             pacman -Sy --noconfirm python curl docker qemu-base
@@ -106,6 +180,10 @@ install_packages() {
             [[ "$(uname -m)" == "aarch64" ]] && qpkg="qemu-system-aarch64"
             apk add --no-cache python3 curl docker "$qpkg" qemu-img
             ;;
+        termux)
+            pkg update -y
+            pkg install -y python curl qemu-system-x86-64-headless qemu-system-aarch64-headless qemu-system-arm-headless qemu-utils
+            ;;
         *)
             echo "[!] Unsupported distro '$DISTRO' for auto-install. Ensure python3 and docker are installed."
             ;;
@@ -119,40 +197,53 @@ if ! command -v python3 >/dev/null 2>&1; then
     echo "[!] python3 not found. Aborting."
     exit 1
 fi
-if ! command -v docker >/dev/null 2>&1; then
-    echo "[!] docker not found. Aborting."
-    exit 1
-fi
+if [[ "$IS_TERMUX" -eq 0 ]]; then
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "[!] docker not found. Aborting."
+        exit 1
+    fi
 
-echo "[*] Enabling and starting Docker..."
-if command -v systemctl >/dev/null 2>&1; then
-    systemctl enable --now docker
-elif command -v rc-service >/dev/null 2>&1; then
-    rc-update add docker default || true
-    rc-service docker start || true
-fi
+    echo "[*] Enabling and starting Docker..."
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl enable --now docker
+    elif command -v rc-service >/dev/null 2>&1; then
+        rc-update add docker default || true
+        rc-service docker start || true
+    fi
 
-if [[ "$TARGET_USER" != "root" ]]; then
-    usermod -aG docker "$TARGET_USER" 2>/dev/null || true
-    if getent group kvm >/dev/null 2>&1; then
-        usermod -aG kvm "$TARGET_USER" 2>/dev/null || true
+    if [[ "$TARGET_USER" != "root" ]]; then
+        usermod -aG docker "$TARGET_USER" 2>/dev/null || true
+        if getent group kvm >/dev/null 2>&1; then
+            usermod -aG kvm "$TARGET_USER" 2>/dev/null || true
+        fi
     fi
 fi
 
 echo "[*] Installing ZeroVM files to $INSTALL_DIR..."
 mkdir -p "$INSTALL_DIR"
-cp "$SCRIPT_DIR/zerovm_core.py" "$SCRIPT_DIR/zerovm.py" "$SCRIPT_DIR/zerovm_gui.py" "$INSTALL_DIR/"
-[[ -f "$SCRIPT_DIR/README.md" ]] && cp "$SCRIPT_DIR/README.md" "$INSTALL_DIR/"
-[[ -f "$SCRIPT_DIR/LICENSE" ]] && cp "$SCRIPT_DIR/LICENSE" "$INSTALL_DIR/"
+if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/zerovm_core.py" && -f "$SCRIPT_DIR/zerovm.py" && -f "$SCRIPT_DIR/zerovm_gui.py" ]]; then
+    cp "$SCRIPT_DIR/zerovm_core.py" "$SCRIPT_DIR/zerovm.py" "$SCRIPT_DIR/zerovm_gui.py" "$INSTALL_DIR/"
+    [[ -f "$SCRIPT_DIR/install.sh" ]] && cp "$SCRIPT_DIR/install.sh" "$INSTALL_DIR/" && chmod 755 "$INSTALL_DIR/install.sh"
+    [[ -f "$SCRIPT_DIR/README.md" ]] && cp "$SCRIPT_DIR/README.md" "$INSTALL_DIR/"
+    [[ -f "$SCRIPT_DIR/LICENSE" ]] && cp "$SCRIPT_DIR/LICENSE" "$INSTALL_DIR/"
+else
+    echo "[*] Downloading ZeroVM source files from GitHub..."
+    for f in zerovm_core.py zerovm.py zerovm_gui.py install.sh; do
+        curl -fsSL "$REPO_RAW/$f" -o "$INSTALL_DIR/$f"
+    done
+    curl -fsSL "$REPO_RAW/README.md" -o "$INSTALL_DIR/README.md" 2>/dev/null || true
+    curl -fsSL "$REPO_RAW/LICENSE" -o "$INSTALL_DIR/LICENSE" 2>/dev/null || true
+    chmod 755 "$INSTALL_DIR/install.sh"
+fi
 chmod 644 "$INSTALL_DIR/"*.py
 
 mkdir -p "$ZEROVM_HOME_VAL"
 touch "$ZEROVM_HOME_VAL/.env_ready"
-if [[ "$TARGET_USER" != "root" ]]; then
+if [[ "$IS_TERMUX" -eq 0 && "$TARGET_USER" != "root" ]]; then
     chown -R "$TARGET_USER:$TARGET_USER" "$ZEROVM_HOME_VAL"
 fi
 
-cat > /usr/local/bin/zerovm <<EOF
+cat > "$BIN_DIR/zerovm" <<EOF
 #!/usr/bin/env bash
 export ZEROVM_HOME="\${ZEROVM_HOME:-$ZEROVM_HOME_VAL}"
 if [[ -z "\${DISPLAY:-}" && -z "\${WAYLAND_DISPLAY:-}" ]]; then
@@ -160,9 +251,9 @@ if [[ -z "\${DISPLAY:-}" && -z "\${WAYLAND_DISPLAY:-}" ]]; then
 fi
 exec python3 "$INSTALL_DIR/zerovm.py" "\$@"
 EOF
-chmod 755 /usr/local/bin/zerovm
+chmod 755 "$BIN_DIR/zerovm"
 
-cat > /usr/local/bin/zerovm-web <<EOF
+cat > "$BIN_DIR/zerovm-web" <<EOF
 #!/usr/bin/env bash
 export ZEROVM_HOME="\${ZEROVM_HOME:-$ZEROVM_HOME_VAL}"
 if [[ -z "\${DISPLAY:-}" && -z "\${WAYLAND_DISPLAY:-}" ]]; then
@@ -170,10 +261,10 @@ if [[ -z "\${DISPLAY:-}" && -z "\${WAYLAND_DISPLAY:-}" ]]; then
 fi
 exec python3 "$INSTALL_DIR/zerovm_gui.py" "\$@"
 EOF
-chmod 755 /usr/local/bin/zerovm-web
+chmod 755 "$BIN_DIR/zerovm-web"
 
 if [[ "$WITH_SERVICE" == "ask" ]] && command -v systemctl >/dev/null 2>&1; then
-    if [[ -t 0 ]]; then
+    if [[ "$AUTO_YES" -eq 0 && -t 0 ]]; then
         read -r -p "[?] Install and start zerovm-web systemd service on port $WEB_PORT (0.0.0.0)? [Y/n]: " ans
         if [[ -z "$ans" || "$ans" =~ ^[YyEe]$ ]]; then
             WITH_SERVICE="yes"
@@ -181,7 +272,7 @@ if [[ "$WITH_SERVICE" == "ask" ]] && command -v systemctl >/dev/null 2>&1; then
             WITH_SERVICE="no"
         fi
     else
-        WITH_SERVICE="no"
+        WITH_SERVICE="yes"
     fi
 fi
 
@@ -198,6 +289,7 @@ EOF
     chmod 600 /etc/zerovm/zerovm-web.env
     [[ "$TARGET_USER" != "root" ]] && chown "$TARGET_USER:$TARGET_USER" /etc/zerovm/zerovm-web.env
 
+    PYTHON_BIN="$(command -v python3)"
     cat > /etc/systemd/system/zerovm-web.service <<EOF
 [Unit]
 Description=ZeroVM Web Dashboard (Headless / Homelab)
@@ -208,7 +300,7 @@ Wants=network-online.target
 Type=simple
 User=$TARGET_USER
 EnvironmentFile=/etc/zerovm/zerovm-web.env
-ExecStart=/usr/bin/python3 $INSTALL_DIR/zerovm_gui.py --host 0.0.0.0 --port $WEB_PORT --no-browser --headless
+ExecStart=$PYTHON_BIN $INSTALL_DIR/zerovm_gui.py --host 0.0.0.0 --port $WEB_PORT --no-browser --headless
 Restart=on-failure
 RestartSec=5
 
@@ -218,6 +310,9 @@ EOF
 
     if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "active"; then
         ufw allow "$WEB_PORT/tcp" >/dev/null 2>&1 || true
+    elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+        firewall-cmd --permanent --add-port="$WEB_PORT/tcp" >/dev/null 2>&1 || true
+        firewall-cmd --reload >/dev/null 2>&1 || true
     fi
 
     systemctl daemon-reload

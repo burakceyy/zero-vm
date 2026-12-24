@@ -202,6 +202,16 @@ def setup_windows_environment(rec_ram, rec_cpu):
 
 
 def setup_linux_environment(distro):
+    if distro == "termux":
+        if not (shutil.which("qemu-system-aarch64") or shutil.which("qemu-system-x86_64")):
+            print(tr('[*] Termux için QEMU paketleri kuruluyor...'))
+            os.system("pkg update -y && pkg install -y qemu-system-x86-64-headless qemu-system-aarch64-headless qemu-system-arm-headless qemu-utils curl")
+        os.makedirs(core.HOME_DIR, exist_ok=True)
+        with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
+            f.write("ok")
+        kvm = check_android_kvm()
+        print(tr('[+] Termux KVM hızlandırması AKTİF!') if kvm else tr('[i] Termux TCG modunda çalışacak (root + /dev/kvm varsa hızlanır).'))
+        return kvm
     sudo = "" if is_admin() else "sudo "
     docker = get_docker_cmd()
     if os.path.exists(core.ENV_READY_FLAG) and shutil.which("docker"):
@@ -217,7 +227,12 @@ def setup_linux_environment(distro):
         print(tr('[*] {} üzerinde Docker kuruluyor...').format(distro.capitalize()))
         if distro in ["ubuntu", "debian"]:
             rdp_pkg = "" if headless else f" && ({sudo}apt-get install -y freerdp3-x11 || {sudo}apt-get install -y freerdp2-x11 || true)"
-            os.system(f"{sudo}DEBIAN_FRONTEND=noninteractive apt-get update && {sudo}DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io qemu-kvm{rdp_pkg}")
+            os.system(
+                f"{sudo}DEBIAN_FRONTEND=noninteractive apt-get update && ("
+                f"{sudo}DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io qemu-kvm qemu-utils{rdp_pkg} || "
+                f"{sudo}DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io qemu-system-x86 qemu-utils{rdp_pkg} || "
+                f"{sudo}DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io{rdp_pkg})"
+            )
         elif distro == "arch":
             pkgs = "docker qemu-base" if headless else "docker qemu-base freerdp"
             os.system(f"{sudo}pacman -Sy --noconfirm {pkgs}")
@@ -257,8 +272,9 @@ def setup_linux_environment(distro):
             os.system(f"{sudo}rc-update add docker default && {sudo}rc-service docker start")
 
     user = os.environ.get("USER", "")
-    if user:
-        os.system(f"{sudo}usermod -aG docker,kvm {user}")
+    if user and user != "root":
+        os.system(f"{sudo}usermod -aG docker {user}")
+        os.system(f"getent group kvm >/dev/null 2>&1 && {sudo}usermod -aG kvm {user} || true")
 
     os.makedirs(core.HOME_DIR, exist_ok=True)
     with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
@@ -293,7 +309,7 @@ def _docker_ready_macos(timeout=180):
 def setup_macos_environment():
     _ensure_docker_in_path()
     print(tr('[*] Tüm macOS bağımlılıkları kuruluyor (Homebrew, Docker, QEMU, FreeRDP)...'))
-    has_brew = _install_homebrew_macos(gui=False)
+    has_brew = _install_homebrew_macos()
     if has_brew:
         pkgs = []
         if not shutil.which("qemu-system-x86_64") or not shutil.which("qemu-system-aarch64"):
@@ -568,14 +584,15 @@ def install_new_menu(kvm_enabled, total_cpu, total_ram):
 def stop_containers_menu(total_cpu, total_ram):
     docker = get_docker_cmd()
     print(tr('[*] Çalışan tüm ZeroVM konteynerleri durduruluyor...'))
-    for item in OS_CATALOG.values():
-        subprocess.run(docker + ["stop", get_container_name(item)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    res = subprocess.run(docker + ["ps", "--filter", "name=zerovm-", "--format", "{{.Names}}"],
+                         capture_output=True, text=True)
+    for name in res.stdout.splitlines():
+        if name.startswith("zerovm-"):
+            subprocess.run(docker + ["stop", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for item in get_installed_vms(total_cpu, total_ram):
-        if is_ios_vm(item) or is_wsl_qemu_vm(item):
+        if is_arm32(item) or is_ios_vm(item) or is_wsl_qemu_vm(item) or native_vm_state(item) == "running":
             if vm_state(docker, item) == "running":
                 power_action(docker, item, "stop")
-        else:
-            subprocess.run(docker + ["stop", get_container_name(item)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(tr('[+] Tüm sanal makineler güvenli şekilde durduruldu.'))
 
 
@@ -613,24 +630,25 @@ def delete_icons_cli():
     print("[+] Logolar silindi." if remove_tree(core.ICON_ROOT) else tr('[!] Logo klasörü silinemedi.'))
 
 
-def full_uninstall(total_cpu, total_ram):
+def full_uninstall(total_cpu, total_ram, auto_confirm=False):
     docker = get_docker_cmd()
     installed = get_installed_vms(total_cpu, total_ram)
-    print(tr('\n[!!!] DİKKAT: ZEROVM TAM KALDIRMA İŞLEMİ [!!!]'))
-    print(tr('Bu işlem aşağıdakilerin TAMAMINI sisteminizden kalıcı olarak silecektir:'))
-    print(tr('  1. Çalışan veya durdurulmuş tüm ZeroVM konteynerleri'))
-    print(tr("  2. İndirilen Docker imajları (dockurr/*, qemux/*)"))
-    print(tr('  3. Kurulu olan tüm işletim sistemleri ve sanal diskler:'))
-    for item in installed:
-        print(f"     - {item['name']} -> {item['path']}")
-    print(tr('  4. Paylaşılan dosyalar, anlık görüntüler, yedekler ve logolar: {}').format(core.HOME_DIR))
-    print(tr('  5. Eski sürümlerden kalan dağınık ZeroVM klasörleri'))
-    confirm = input(tr("ZeroVM'i ve her şeyi tamamen kaldırmak istediğinize emin misiniz? (EVET yazın): ")).strip()
-    if confirm.upper() not in ("EVET", "YES"):
-        print(tr('[*] Kaldırma işlemi iptal edildi.'))
-        return
+    if not auto_confirm:
+        print(tr('\n[!!!] DİKKAT: ZEROVM TAM KALDIRMA İŞLEMİ [!!!]'))
+        print(tr('Bu işlem aşağıdakilerin TAMAMINI sisteminizden kalıcı olarak silecektir:'))
+        print(tr('  1. Çalışan veya durdurulmuş tüm ZeroVM konteynerleri'))
+        print(tr("  2. İndirilen Docker imajları (dockurr/*, qemux/*)"))
+        print(tr('  3. Kurulu olan tüm işletim sistemleri ve sanal diskler:'))
+        for item in installed:
+            print(f"     - {item['name']} -> {item['path']}")
+        print(tr('  4. Paylaşılan dosyalar, anlık görüntüler, yedekler ve logolar: {}').format(core.HOME_DIR))
+        print(tr('  5. Eski sürümlerden kalan dağınık ZeroVM klasörleri'))
+        confirm = input(tr("ZeroVM'i ve her şeyi tamamen kaldırmak istediğinize emin misiniz? (EVET yazın): ")).strip()
+        if confirm.upper() not in ("EVET", "YES"):
+            print(tr('[*] Kaldırma işlemi iptal edildi.'))
+            return
 
-    uninstall_all(docker, installed)
+    uninstall_all(docker, installed, interactive=not auto_confirm)
 
 
 def pick_vm(total_cpu, total_ram):
@@ -832,6 +850,70 @@ def first_run_welcome_cli(non_interactive=False):
     os.makedirs(core.HOME_DIR, exist_ok=True)
 
 
+def show_web_url_cli():
+    env_file = "/etc/zerovm/zerovm-web.env"
+    port, tok = "8090", ""
+    if os.path.isfile(env_file):
+        try:
+            with open(env_file, "r", encoding="utf-8", errors="ignore") as f:
+                txt = f.read()
+            m_p = re.search(r"^ZEROVM_WEB_PORT=(\d+)", txt, re.M)
+            m_t = re.search(r"^ZEROVM_WEB_TOKEN=(.+)$", txt, re.M)
+            if m_p:
+                port = m_p.group(1)
+            if m_t:
+                tok = m_t.group(1).strip()
+        except OSError:
+            pass
+    if not tok and os.path.isfile(core.SETTINGS_FILE):
+        try:
+            with open(core.SETTINGS_FILE, "r", encoding="utf-8") as f:
+                tok = str(json.load(f).get("web_token") or "")
+        except (OSError, ValueError):
+            pass
+    if shutil.which("systemctl"):
+        st = subprocess.run(["systemctl", "is-active", "zerovm-web.service"], capture_output=True, text=True)
+        print(f"zerovm-web.service: {(st.stdout or st.stderr).strip() or 'unknown'}")
+    if tok:
+        print(f"LAN URL  : http://{get_lan_ip()}:{port}/?token={tok}")
+        print(f"Local URL: http://127.0.0.1:{port}/?token={tok}")
+    else:
+        print(tr('[i] Kayıtlı web token bulunamadı. Başlatmak için: zerovm --web --lan'))
+
+
+def start_web_gui_cli(host=None, port=None, token=""):
+    gui_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zerovm_gui.py")
+    if not os.path.isfile(gui_script):
+        print(tr('[!] zerovm_gui.py bulunamadı.'))
+        return
+    if host is None:
+        default_choice = "2" if is_headless() else "1"
+        print(tr('\n--- Web Arayüzü (GUI) Erişim Modu ---'))
+        print(tr('  [1] Yalnızca Bu Bilgisayar (Localhost - 127.0.0.1 / SSH Tüneli)'))
+        print(tr('  [2] Yerel Ağ / Başka Ağdan Erişim (0.0.0.0 - LAN)'))
+        choice = input(tr('Seçiminiz [Varsayılan: {}]: ').format(default_choice)).strip() or default_choice
+        host = "0.0.0.0" if choice == "2" else "127.0.0.1"
+    if port is None:
+        default_port = free_port(8090, set())
+        raw_port = input(tr('  -> Web Arayüzü Portu [Varsayılan: {}]: ').format(default_port)).strip()
+        if raw_port.isdigit() and 1024 <= int(raw_port) <= 65535:
+            port = int(raw_port)
+        else:
+            port = default_port
+    if host == "0.0.0.0":
+        open_lan_firewall_ports("webui", [port])
+    cmd = [sys.executable, gui_script, "--host", host, "--port", str(port)]
+    if token:
+        cmd.extend(["--token", token])
+    if is_headless():
+        cmd.extend(["--no-browser", "--headless"])
+    print(tr('[*] Web arayüzü başlatılıyor (durdurmak için Ctrl+C)...'))
+    try:
+        subprocess.run(cmd, check=False)
+    except KeyboardInterrupt:
+        print(tr('\n[*] Web arayüzü durduruldu.'))
+
+
 def parse_cli_args():
     parser = argparse.ArgumentParser(description="ZeroVM - Universal VM Manager (TTY / Server CLI)")
     parser.add_argument("--headless", action="store_true", help="Run in headless/TTY mode (no GUI or browser)")
@@ -844,6 +926,11 @@ def parse_cli_args():
     parser.add_argument("--info", metavar="VM", help="Show detailed info for a VM")
     parser.add_argument("--lan", action="store_true", help="Expose VM on LAN (0.0.0.0) when using --start")
     parser.add_argument("--local", action="store_true", help="Bind VM to localhost (127.0.0.1) when using --start")
+    parser.add_argument("--web", action="store_true", help="Start the ZeroVM Web GUI (--lan or --local, --port)")
+    parser.add_argument("--web-url", action="store_true", help="Show ZeroVM Web GUI URL and service status")
+    parser.add_argument("--port", type=int, default=None, help="Port for --web")
+    parser.add_argument("--token", default="", help="Custom access token for --web")
+    parser.add_argument("--uninstall", action="store_true", help="Completely uninstall ZeroVM (VMs, containers, images, and service)")
     return parser.parse_args()
 
 
@@ -869,6 +956,16 @@ def main():
         print("==================================================\n")
         system, distro = get_os_info()
         total_cpu, total_ram = get_host_specs()
+        if args.uninstall:
+            full_uninstall(total_cpu, total_ram, auto_confirm=bool(args.yes))
+            return
+        if args.web_url:
+            show_web_url_cli()
+            return
+        if args.web:
+            web_host = "0.0.0.0" if args.lan else ("127.0.0.1" if args.local else None)
+            start_web_gui_cli(host=web_host, port=args.port, token=args.token)
+            return
         print(tr('[*] Ana Sistem : {} ({}) | Donanım: {} CPU, {} GB RAM').format(system.upper(), distro.capitalize(), total_cpu, total_ram))
         print(tr('[*] Veri Klasörü: {}').format(core.HOME_DIR))
 
@@ -975,6 +1072,8 @@ def main():
         def tools_menu():
             submenu(tr('Araçlar'), [
                 (tr('Tarayıcıda Aç'), on_vm(lambda vm: open_web(docker, vm))),
+                (tr('Web Arayüzünü Başlat (GUI)'), start_web_gui_cli),
+                (tr('Web Arayüzü Adresi (URL)'), show_web_url_cli),
                 (tr('Günlükler'), on_vm(lambda vm: show_logs(docker, vm))),
                 (tr('Kaynak Kullanımı'), lambda: show_stats(docker)),
                 (tr('Depolama Klasörünü Aç'), on_vm(lambda vm: open_folder(vm["path"]))),

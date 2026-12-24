@@ -8,6 +8,7 @@ import platform
 import re
 import secrets
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
@@ -51,6 +52,15 @@ core.STREAM_FN = stream
 
 def setup_linux():
     distro = get_os_info()[1]
+    if distro == "termux":
+        if not (shutil.which("qemu-system-aarch64") or shutil.which("qemu-system-x86_64")):
+            stream(["pkg", "update", "-y"])
+            stream(["pkg", "install", "-y", "qemu-system-x86-64-headless", "qemu-system-aarch64-headless", "qemu-system-arm-headless", "qemu-utils", "curl"])
+        os.makedirs(core.HOME_DIR, exist_ok=True)
+        with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
+            f.write("ok")
+        print(tr('[+] Termux kurulumu tamamlandı.'))
+        return
     headless = is_headless()
     if shutil.which("docker"):
         install = "true"
@@ -63,9 +73,17 @@ def setup_linux():
     else:
         print(tr("[!] {}: otomatik kurulum yok. Docker'ı dağıtımınızın belgelerine göre kurun.").format(distro))
         return
-    if not is_admin() and not shutil.which("pkexec"):
-        print(tr("[!] 'pkexec' bulunamadı. İlk kurulumu terminalde zerovm.py ile yapın."))
-        return
+    if not is_admin():
+        if is_headless() or not shutil.which("pkexec"):
+            if shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+                cmd_prefix = ["sudo", "-n"]
+            else:
+                print(tr("[!] Root/sudo yetkisi gerekli. Headless sunucuda 'sudo ./install.sh' veya 'sudo zerovm --setup' çalıştırın."))
+                return
+        else:
+            cmd_prefix = ["pkexec"]
+    else:
+        cmd_prefix = []
     script = f"""set -e
 {install}
 if command -v systemctl >/dev/null; then systemctl enable --now docker
@@ -73,7 +91,7 @@ else rc-update add docker default; rc-service docker start; fi
 usermod -aG docker "$1"
 if getent group kvm >/dev/null; then usermod -aG kvm "$1"; fi
 """
-    cmd = ["sh", "-c", script, "sh", getpass.getuser()] if is_admin() else ["pkexec", "sh", "-c", script, "sh", getpass.getuser()]
+    cmd = cmd_prefix + ["sh", "-c", script, "sh", getpass.getuser()]
     if stream(cmd) == 0:
         os.makedirs(core.HOME_DIR, exist_ok=True)
         with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
@@ -205,13 +223,11 @@ def setup_macos():
             except OSError:
                 pass
         _WELCOME_CACHE.clear()
-
-
-if check_macos_hvf():
+        if check_macos_hvf():
             print(tr('[+] macOS Hypervisor.framework (HVF) AKTİF! kurulu sistemler için yerel QEMU yolunu kullanacak.'))
             if not check_docker_kvm(force=True):
                 print(tr('[i] Docker Desktop /dev/kvm sunmuyor; macOS kurulumu yavaş olabilir, sonraki başlatmalarda HVF kullanılır.'))
-            print(tr('[+] İlk kurulum tamamlandı. Bir sonraki açılışta tekrar sorulmayacak.'))
+        print(tr('[+] İlk kurulum tamamlandı. Bir sonraki açılışta tekrar sorulmayacak.'))
 
 
 def first_run_setup():
@@ -296,7 +312,13 @@ def ensure_docker(docker, timeout=180):
                 print(tr("[!] Docker çalışıyor ama erişim izni yok. 'Ortamı Kur'a basın; kurduysanız oturumu kapatıp açın."))
                 return False
             print(tr('[*] Docker servisi başlatılıyor...'))
-            if subprocess.run(["pkexec"] + start).returncode != 0:
+            if is_admin():
+                rc = subprocess.run(start).returncode
+            elif is_headless() or not shutil.which("pkexec"):
+                rc = subprocess.run(["sudo", "-n"] + start).returncode if shutil.which("sudo") else 1
+            else:
+                rc = subprocess.run(["pkexec"] + start).returncode
+            if rc != 0:
                 print(tr('[!] Docker servisi başlatılamadı.'))
                 return False
         except OSError as e:
@@ -885,7 +907,33 @@ const k=e.key.toLowerCase();if(k==='/'){e.preventDefault();document.getElementBy
 </html>"""
 
 
-TOKEN = os.environ.get("ZEROVM_WEB_TOKEN") or secrets.token_urlsafe(24)
+def _load_or_create_web_token():
+    env_tok = os.environ.get("ZEROVM_WEB_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    saved = {}
+    try:
+        with open(core.SETTINGS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict):
+                saved = data
+    except (OSError, ValueError):
+        pass
+    tok = str(saved.get("web_token") or "").strip()
+    if tok:
+        return tok
+    tok = secrets.token_urlsafe(24)
+    saved["web_token"] = tok
+    try:
+        os.makedirs(core.HOME_DIR, exist_ok=True)
+        with open(core.SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(saved, f, indent=4)
+    except OSError:
+        pass
+    return tok
+
+
+TOKEN = ""
 BIND_HOST = "127.0.0.1"
 
 
@@ -1128,7 +1176,7 @@ def create_vm(docker, data):
 
 
 def start_vm(docker, item, cfg, choice):
-    if is_arm32(item) or is_ios_vm(item) or is_wsl_qemu_vm(item):
+    if is_arm32(item) or is_ios_vm(item) or is_wsl_qemu_vm(item) or is_android_host():
         launch_container(False, item, cfg, conn_choice=choice, capture_errors=True)
         return
     if not ensure_docker(docker):
@@ -1189,7 +1237,7 @@ def do_action(action, vm_id, data):
     vm = find_vm(vm_id) if vm_id else None
 
     def with_docker(func):
-        if vm and (is_ios_vm(vm) or is_wsl_qemu_vm(vm)):
+        if vm and (is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm) or is_android_host()):
             run_job(func)
         else:
             run_job(lambda: ensure_docker(docker) and func())
@@ -1292,6 +1340,7 @@ def do_action(action, vm_id, data):
                 saved[key] = n
         if "default_port" in saved:
             DEFAULT_PORT = saved["default_port"]
+            core.DEFAULT_PORT = saved["default_port"]
         os.makedirs(core.HOME_DIR, exist_ok=True)
         with open(core.SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump(saved, f, indent=4)
@@ -1304,7 +1353,12 @@ def do_action(action, vm_id, data):
         elif sys.platform == "darwin":
             subprocess.Popen(["osascript", "-e", 'tell application "System Events" to restart'])
         elif shutil.which("systemctl"):
-            subprocess.Popen(["pkexec", "systemctl", "reboot"])
+            if is_admin():
+                subprocess.Popen(["systemctl", "reboot"])
+            elif is_headless() or not shutil.which("pkexec"):
+                subprocess.Popen(["sudo", "-n", "systemctl", "reboot"])
+            else:
+                subprocess.Popen(["pkexec", "systemctl", "reboot"])
     elif action == "refresh_welcome":
         _WELCOME_CACHE.clear()
     elif action == "pick_home":
@@ -1418,6 +1472,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self.headers.get("X-Token") or not self.allowed(query):
                 return self.reply(403, {"error": "Yetkisiz."})
             left = int(self.headers.get("Content-Length", 0))
+            res = None
             if url.path == "/upload":
                 folder = get_shared_dir(find_vm(query["id"]))
                 path = unique_path(folder, os.path.basename(query["name"]))
@@ -1443,13 +1498,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def parse_web_args():
     parser = argparse.ArgumentParser(description="ZeroVM Web Dashboard (Server / Desktop)")
-    parser.add_argument("--host", default=os.environ.get("ZEROVM_WEB_HOST", "127.0.0.1"),
+    parser.add_argument("--host", default=None,
                         help="Bind address (use 0.0.0.0 for LAN/Homelab access)")
-    parser.add_argument("--port", type=int, default=int(os.environ.get("ZEROVM_WEB_PORT", "0")),
+    parser.add_argument("--port", type=int, default=int(os.environ.get("ZEROVM_WEB_PORT") or "0"),
                         help="Listen port (default: 0 = random free port)")
     parser.add_argument("--token", default="", help="Custom access token (or set ZEROVM_WEB_TOKEN)")
     parser.add_argument("--no-browser", action="store_true", help="Do not open a local browser automatically")
     parser.add_argument("--headless", action="store_true", help="Run in headless/TTY server mode")
+    parser.add_argument("--ssl-cert", default=os.environ.get("ZEROVM_SSL_CERT", ""), help="TLS certificate path for HTTPS")
+    parser.add_argument("--ssl-key", default=os.environ.get("ZEROVM_SSL_KEY", ""), help="TLS private key path for HTTPS")
     return parser.parse_args()
 
 
@@ -1458,17 +1515,24 @@ def main():
     args = parse_web_args()
     if args.headless:
         os.environ["ZEROVM_HEADLESS"] = "1"
-    if args.token:
-        TOKEN = args.token
-    BIND_HOST = args.host
+    TOKEN = args.token.strip() if args.token else _load_or_create_web_token()
+    BIND_HOST = args.host or os.environ.get("ZEROVM_WEB_HOST") or ("0.0.0.0" if is_headless() else "127.0.0.1")
     migrate_old_layout()
     server = http.server.ThreadingHTTPServer((BIND_HOST, args.port), Handler)
-    local_url = f"http://127.0.0.1:{server.server_port}/?token={TOKEN}"
-    lan_url = f"http://{get_lan_ip()}:{server.server_port}/?token={TOKEN}" if BIND_HOST == "0.0.0.0" else ""
+    scheme = "http"
+    if args.ssl_cert and args.ssl_key:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=args.ssl_cert, keyfile=args.ssl_key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        scheme = "https"
+    local_url = f"{scheme}://127.0.0.1:{server.server_port}/?token={TOKEN}"
+    lan_url = f"{scheme}://{get_lan_ip()}:{server.server_port}/?token={TOKEN}" if BIND_HOST == "0.0.0.0" else ""
     display_url = lan_url or local_url
-    print(tr("ZeroVM arayüzü: {}\nVeri klasörü: {}\nKapatmak için Ctrl+C veya arayüzdeki 'Çıkış' düğmesi.").format(display_url, core.HOME_DIR))
+    print(tr("ZeroVM arayüzü: {}\nVeri klasörü: {}\nKapatmak için Ctrl+C veya arayüzdeki 'Çıkış' düğmesi.").format(display_url, core.HOME_DIR), flush=True)
     if lan_url and lan_url != local_url:
-        print(f"Localhost: {local_url}")
+        print(f"Localhost: {local_url}", flush=True)
+    elif is_headless() and BIND_HOST == "127.0.0.1":
+        print(f"SSH Tunnel: ssh -L {server.server_port}:127.0.0.1:{server.server_port} <user>@{get_lan_ip()}", flush=True)
     _ensure_docker_in_path()
     with contextlib.redirect_stdout(LogWriter()):
         if not os.path.exists(core.ENV_READY_FLAG):
