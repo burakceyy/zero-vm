@@ -219,7 +219,7 @@ curl -fsSL https://raw.githubusercontent.com/burakceyy/zero-vm/main/install.sh |
 
 **One-command automatic install (Android Termux):**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/burakceyy/zero-vm/main/install.sh | bash -s -- --auto
+curl -fsSL https://raw.githubusercontent.com/burakceyy/zero-vm/main/install.sh | tr -d '\r' | bash -s -- --auto
 ```
 
 **Or from a cloned repository:**
@@ -812,7 +812,7 @@ curl -fsSL https://raw.githubusercontent.com/burakceyy/zero-vm/main/install.sh |
 
 **Tek komutla otomatik kurulum (Android Termux):**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/burakceyy/zero-vm/main/install.sh | bash -s -- --auto
+curl -fsSL https://raw.githubusercontent.com/burakceyy/zero-vm/main/install.sh | tr -d '\r' | bash -s -- --auto
 ```
 
 **Veya klonlanmış repodan:**
