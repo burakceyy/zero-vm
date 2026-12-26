@@ -78,6 +78,25 @@ else
 fi
 ZEROVM_HOME_VAL="${ZEROVM_HOME_CUSTOM:-$TARGET_HOME/ZeroVM}"
 
+# True if the folder holds anything ZeroVM did not create.
+home_is_shared() {
+    local entry
+    [[ -d "$1" ]] || return 1
+    while IFS= read -r entry; do
+        case "$entry" in
+            vms|shared|snapshots|backups|icons|tools|novnc|activity|web-cert.pem|web-key.pem|registry.json*|.env_ready|.welcome_done|settings.json|.macos_certs.pem|.DS_Store|*.tmp) ;;
+            *) return 0 ;;
+        esac
+    done < <(ls -A "$1")
+    return 1
+}
+
+# Never take over (chown, purge) a folder that already holds the user's own files.
+if [[ "$UNINSTALL" -eq 0 && -n "$ZEROVM_HOME_CUSTOM" && ! -f "$ZEROVM_HOME_VAL/.env_ready" && ! -f "$ZEROVM_HOME_VAL/registry.json" ]] \
+    && home_is_shared "$ZEROVM_HOME_VAL"; then
+    ZEROVM_HOME_VAL="${ZEROVM_HOME_VAL%/}/ZeroVM"
+fi
+
 if [[ "$UNINSTALL" -eq 1 ]]; then
     echo "[*] Removing ZeroVM server installation..."
     if [[ "$IS_TERMUX" -eq 0 && "$INSTALL_DIR" == "/opt/zerovm" && -f "$BIN_DIR/zerovm" ]]; then
@@ -98,7 +117,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
         systemctl daemon-reload 2>/dev/null || true
     fi
     if [[ -n "$OLD_PORT" ]]; then
-        if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "active"; then
+        if command -v ufw >/dev/null 2>&1 && grep -qi '^Status: active' <<<"$(LC_ALL=C ufw status 2>/dev/null)"; then
             ufw delete allow "$OLD_PORT/tcp" >/dev/null 2>&1 || true
         elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
             firewall-cmd --permanent --remove-port="$OLD_PORT/tcp" >/dev/null 2>&1 || true
@@ -107,7 +126,10 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     fi
     rm -f "$BIN_DIR/zerovm" "$BIN_DIR/zerovm-web"
     [[ "$IS_TERMUX" -eq 0 ]] && rm -f /etc/profile.d/zerovm.sh && rm -rf /etc/zerovm
-    rm -rf "$INSTALL_DIR"
+    for f in zerovm.py zerovm_core.py zerovm_gui.py install.sh README.md LICENSE __pycache__; do
+        rm -rf "${INSTALL_DIR:?}/$f"
+    done
+    rmdir "$INSTALL_DIR" 2>/dev/null || true
     for rc_file in "$TARGET_HOME/.bashrc" "$TARGET_HOME/.zshrc" "$TARGET_HOME/.profile"; do
         if [[ -f "$rc_file" ]] && grep -qE "alias (zerovm|zerovm-web|zvm)=" "$rc_file" 2>/dev/null; then
             sed -i.bak -E '/^alias (zerovm|zerovm-web|zvm)=/d' "$rc_file" && rm -f "${rc_file}.bak"
@@ -119,8 +141,6 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
         if [[ "$ans" =~ ^[YyEe]$ ]]; then
             PURGE=1
         fi
-    elif [[ "$AUTO_YES" -eq 1 ]]; then
-        PURGE=1
     fi
     if [[ "$PURGE" -eq 1 ]]; then
         echo "[*] Removing all ZeroVM containers, images, and data ($ZEROVM_HOME_VAL)..."
@@ -128,8 +148,15 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
             docker ps -a --filter "name=zerovm-" --format "{{.Names}}" | xargs -r docker rm -f >/dev/null 2>&1 || true
             docker rmi -f dockurr/macos:latest dockurr/windows:latest dockurr/windows-arm:latest qemux/qemu:latest qemux/qemu-arm:latest sickcodes/docker-osx:latest >/dev/null 2>&1 || true
         fi
-        rm -rf "$ZEROVM_HOME_VAL" "$TARGET_HOME/.zerovm_home"
-        echo "[+] Completely removed ZeroVM, service, containers, images, and VM data."
+        rm -f "$TARGET_HOME/.zerovm_home"
+        if home_is_shared "$ZEROVM_HOME_VAL"; then
+            rm -f "$ZEROVM_HOME_VAL/registry.json" "$ZEROVM_HOME_VAL/settings.json" "$ZEROVM_HOME_VAL/.env_ready"
+            echo "[!] $ZEROVM_HOME_VAL also holds files that are not ZeroVM's, so it was kept."
+            echo "    Remove the ZeroVM folders inside it (vms, shared, snapshots, backups) by hand."
+        else
+            rm -rf "$ZEROVM_HOME_VAL"
+            echo "[+] Completely removed ZeroVM, service, containers, images, and VM data."
+        fi
     else
         echo "[+] Uninstalled ZeroVM binaries and service (VM data folder kept: $ZEROVM_HOME_VAL)."
     fi
@@ -308,7 +335,7 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 
-    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "active"; then
+    if command -v ufw >/dev/null 2>&1 && grep -qi '^Status: active' <<<"$(LC_ALL=C ufw status 2>/dev/null)"; then
         ufw allow "$WEB_PORT/tcp" >/dev/null 2>&1 || true
     elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
         firewall-cmd --permanent --add-port="$WEB_PORT/tcp" >/dev/null 2>&1 || true
@@ -322,7 +349,7 @@ EOF
     [[ -z "$LAN_IP" ]] && LAN_IP="<server-ip>"
     echo ""
     echo "[+] zerovm-web.service is active!"
-    echo "    Web UI : http://$LAN_IP:$WEB_PORT/?token=$TOKEN_VAL"
+    echo "    Web UI : https://$LAN_IP:$WEB_PORT/?token=$TOKEN_VAL"
     echo "    Config : /etc/zerovm/zerovm-web.env"
 fi
 

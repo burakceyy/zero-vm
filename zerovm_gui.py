@@ -4,7 +4,6 @@ import contextlib
 import http.server
 import json
 import os
-import platform
 import re
 import secrets
 import shutil
@@ -16,7 +15,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import webbrowser
 
 import zerovm_core as core
 from zerovm_core import *
@@ -360,7 +358,9 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 aside{background:var(--side);border-right:1px solid var(--line);padding:18px 12px 12px;display:flex;flex-direction:column;min-height:0}
 .brand{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:600;padding:0 6px 16px;letter-spacing:.01em}
 .mark{width:14px;height:19px;border:2.5px solid var(--a);border-radius:50%}
-aside .wide{width:100%;justify-content:center}
+aside .wide{width:100%;justify-content:center;flex:none}
+aside>.brand,#q{flex:none}
+aside{overflow-y:auto}
 #q{margin:10px 0 0}
 #list{flex:1;overflow:auto;margin:10px -4px 0;padding:0 4px;min-height:80px}
 .vm{display:grid;grid-template-columns:30px 1fr;gap:11px;align-items:center;padding:9px 10px;border-radius:7px;cursor:pointer;position:relative}
@@ -488,7 +488,7 @@ input,select{height:38px;border-radius:9px;padding:0 12px}
 .running{box-shadow:0 0 8px var(--ok)}
 .foot details summary{cursor:pointer;color:var(--mute);padding:8px 14px;border-radius:9px}
 .foot details summary:hover{background:var(--hover);color:var(--text)}
-.foot details{max-height:38vh;overflow:auto}
+.foot details{max-height:30vh;overflow:auto}
 .nav{height:32px;flex:none}
 .scroll{padding:30px clamp(18px,3vw,44px)}
 #view{max-width:1120px;margin:0 auto}
@@ -635,6 +635,57 @@ html[data-dock=bottom] #view>.bar{order:9;position:sticky;bottom:0;margin:14px 0
 @media(max-width:1000px){#view .head{padding-right:24px}}
 @media(max-width:760px){#view .head{padding:16px;min-height:0}.head .osi.lg{width:48px;height:48px}#view>.bar{overflow-x:auto;flex-wrap:nowrap}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* yenilenen görünüm */
+:root{--bg:#0e141b;--side:#121a23;--surf:#17212c;--hover:#1f2c3a;--line:#283747;--text:#e8eef4;--mute:#8fa1b3;--a:#4fd1c5;--a-ink:#06201d}
+@media(prefers-color-scheme:light){:root{--bg:#f2f5f8;--side:#e8eef3;--surf:#fff;--hover:#dde6ee;--line:#d3dde6;--text:#14202b;--mute:#586a7b;--a:#0f766e;--a-ink:#fff}}
+button,.btn,input,select{border-radius:9px;transition:background-color .15s,border-color .15s,filter .15s}
+button:hover,.btn:hover{filter:brightness(1.08)}
+input:focus,select:focus{border-color:var(--a)}
+.panel{border-radius:14px;overflow:hidden;box-shadow:0 10px 28px -20px #000a}
+.panel>header{background:color-mix(in srgb,var(--hover) 45%,transparent)}
+.vm{border-radius:10px}.vm.on{background:color-mix(in srgb,var(--a) 14%,transparent)}
+.brand{font-size:19px;letter-spacing:-.01em}.mark{box-shadow:0 0 14px color-mix(in srgb,var(--a) 60%,transparent)}
+dialog{border-radius:16px;box-shadow:0 30px 80px -20px #000c}dialog::backdrop{background:#05090dbb;backdrop-filter:blur(3px)}
+*{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.me{display:flex;align-items:center;justify-content:flex-start;gap:12px;width:100%;flex:none;margin-top:8px;padding:8px;background:transparent;border-color:transparent}
+.av{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:var(--hover);border:1px solid var(--line)}.av svg{width:20px;height:20px}
+.acc{display:flex;flex-direction:column;gap:10px;padding:22px;width:min(340px,80vw)}.acc label{display:flex;flex-direction:column;gap:4px;color:var(--mute)}
+#accerr{color:var(--bad)}.user .admin{display:none}
+.foot summary:focus-visible{outline-offset:-2px;border-radius:9px}
+/* hesap paneli */
+dialog#acc{position:fixed;inset:auto;margin:0;width:min(340px,calc(100vw - 16px));max-height:calc(100dvh - 90px);border-radius:12px;animation:none}
+dialog#acc[open]{animation:rise .18s ease-out}
+dialog#acc::backdrop{background:transparent;backdrop-filter:none}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}}
+.fly header{display:flex;align-items:center;justify-content:space-between;padding:10px 10px 4px 18px}
+.fly-brand{display:flex;align-items:center;gap:9px;font-weight:600}.fly-brand .mark{width:17px;height:14px;border-radius:4px}
+.fly button{display:flex;align-items:center;justify-content:center;gap:8px}
+.who{display:flex;align-items:center;gap:16px;padding:12px 18px 18px}
+.who div{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.who strong{font-size:19px;font-weight:600}.who span{color:var(--mute);font-size:13px}.who .role,.who .role span{color:var(--a)}
+.av.big{width:68px;height:68px;flex:none}.av.big svg{width:34px;height:34px}
+.r-u,.user .r-a{display:none}.user .r-u{display:inline}
+.fly .row{width:100%;height:46px;padding:0 18px;justify-content:flex-start;gap:14px;background:transparent;border:0;border-top:1px solid var(--line);border-radius:0;text-align:left}
+.fly .row span{flex:1}.fly .row:hover{background:var(--hover)}.fly .row:focus-visible{outline-offset:-3px}
+dialog#acc form.acc{width:auto;padding:4px 18px 18px;gap:12px}
+dialog#acc form.acc[hidden]{display:none}
+.acc-top{display:flex;align-items:center;gap:8px;margin-left:-8px}
+dialog#acc .acc-top h3{padding:0}
+.fly .back{width:32px;height:32px;padding:0}
+dialog#acc label{margin:0;gap:5px}
+.fld{position:relative;display:block}.fld svg{position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--mute);pointer-events:none}
+.fld input{width:100%;padding-left:36px}
+#accerr:empty,#usererr:empty{display:none}
+#usererr{color:var(--bad)}
+.fly .row.warn{color:var(--warn)}.me.weak .av{border-color:var(--warn);box-shadow:0 0 0 2px var(--warn)}
+#acc-users details{border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+#acc-users summary{display:flex;align-items:center;gap:10px;cursor:pointer}#acc-users summary .av{width:32px;height:32px}
+#acc-users summary span:not(.av){display:flex;flex-direction:column;line-height:1.25}#acc-users small,.hint{color:var(--mute);font-size:12px}
+#acc-users details label{margin:10px 0 6px}.pair{display:flex;gap:8px}.pair button{flex:1}.pair .danger{color:var(--bad)}
+.fly .row.acct{height:54px}.row.acct .av{flex:none;width:32px;height:32px;font-weight:600}
+.row.acct>span:not(.av){display:flex;flex-direction:column;min-width:0;overflow:hidden;line-height:1.25}
+.row.acct small{color:var(--mute);font-size:12px}
 </style><body class="__ONBOARD__">
 <aside>
 <div class="brand"><span class="mark"></span>ZeroVM</div>
@@ -645,25 +696,46 @@ html[data-dock=bottom] #view>.bar{order:9;position:sticky;bottom:0;margin:14px 0
  <div class="lbl">Yedekten geri yükle</div>
  <div class="restore"><select id="bk" aria-label="Yedek"></select><button onclick="restoreBk()" data-i="undo">Yükle</button></div>
  <details><summary>Araçlar</summary>
- <button class="nav" data-i="folder" onclick="act('open_home')">ZeroVM klasörü</button>
- <button class="nav" data-i="up" onclick="act('fetch_icons')">Logoları indir</button>
- <button class="nav" data-i="disc" onclick="act('open_icons')">Logo klasörü</button>
- <button class="nav" data-i="trash" onclick="ask('Tüm logolar silinecek (harf rozetine dönülür).')&&act('delete_icons')">Logoları sil</button>
- <button class="nav" data-i="chart" onclick="act('stats')">Kaynak kullanımı</button>
+ <button class="nav" data-free data-i="term" onclick="openActivity()">İşlem kaydı ve otomatik yedek</button>
+ <button class="admin nav" data-i="folder" onclick="act('open_home')">ZeroVM klasörü</button>
+ <button class="admin nav" data-i="up" onclick="act('fetch_icons')">Logoları indir</button>
+ <button class="admin nav" data-i="disc" onclick="act('open_icons')">Logo klasörü</button>
+ <button class="admin nav" data-i="trash" onclick="ask('Tüm logolar silinecek (harf rozetine dönülür).')&&act('delete_icons')">Logoları sil</button>
+ <button id="res-btn" class="admin nav" data-i="chart" onclick="act('stats')">Kaynak kullanımı</button>
  </details>
  <button class="nav" data-i="sliders" onclick="appSettings()">Ayarlar</button>
- <button class="nav danger" data-i="trash" onclick="ask('ZeroVM klasöründeki her şey silinecek: sistemler, diskler, anlık görüntüler, paylaşılan dosyalar, yedekler ve logolar!')&&act('uninstall')">Tamamen kaldır</button>
- <button class="nav" data-i="power" onclick="act('quit')">Çıkış</button>
+ <button class="admin nav danger" data-i="trash" onclick="ask('ZeroVM klasöründeki her şey silinecek: sistemler, diskler, anlık görüntüler, paylaşılan dosyalar, yedekler ve logolar!')&&act('uninstall')">Tamamen kaldır</button>
+ <button class="admin nav" data-i="power" onclick="act('quit')">Çıkış</button>
 </nav>
+<button type="button" class="me" onclick="openAcc(this)" aria-haspopup="dialog"><span class="av"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg></span><span>__DISPLAY__</span></button>
 </aside>
 <main><div class="scroll"><div id="view"></div></div>
 <details id="con" open><summary>Günlük<i id="busy" class="spin" hidden></i><span class="sp"></span><button type="button" class="ghost" style="padding:2px 8px;font-size:12px" onclick="event.preventDefault();event.stopPropagation();act('clear_log')">Temizle</button></summary><div id="pbar" class="pbar" hidden><div class="pbar-meta"><span id="pbar-lbl"></span><span id="pbar-pct"></span></div><div class="pbar-track"><div id="pbar-fill" class="pbar-fill"></div></div></div><pre id="log"></pre></details></main>
 <div id="welcome-screen" hidden></div>
+<dialog id="acc" aria-label="__T_TITLE__" onclick="if(event.target===this)this.close()" onclose="accReset()"><div class="fly">
+<header><span class="fly-brand"><span class="mark"></span>ZeroVM</span><button type="button" class="ghost" onclick="logout()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M15 8l4 4-4 4M19 12H9"/></svg>__LOGOUT__</button></header>
+<section id="acc-home">
+__WEAK__<div class="who"><span class="av big"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg></span><div><strong>__DISPLAY__</strong><span>@__UNAME__</span><span class="role"><span class="r-a">__T_ADMIN__</span><span class="r-u">__T_STD__</span></span></div></div>
+__ACCOUNTS__<button type="button" class="row" onclick="accView(true)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>__T_MANAGE__</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+<button type="button" class="row" onclick="location.href='/signin'"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h5v16h-5M4 12h11M11 8l4 4-4 4"/></svg><span>__T_ADD__</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+__ADMINROWS__</section>
+<form id="acc-edit" class="acc" onsubmit="saveAcc(event)" hidden>
+<div class="acc-top"><button type="button" class="ghost back" onclick="accReset()" aria-label="__T_BACK__" title="__T_BACK__"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button><h3>__T_TITLE__</h3></div>
+<label>__T_DISPLAY__<span class="fld"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M6 16c.5-1.5 1.6-2 3-2s2.5.5 3 2M15 10h3M15 14h3"/></svg><input name="display" maxlength="40" value="__DISPLAY__"></span></label>
+<label>__T_USER__<span class="fld"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M16 8v5.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-4 7.5"/></svg><input name="username" maxlength="32" value="__USER__" autocomplete="username"></span></label>
+<label>__T_CUR__<span class="fld"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><input name="current" type="password" autocomplete="current-password"></span></label>
+<label>__T_NEW__<span class="fld"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M14 9l2 2"/></svg><input name="password" type="password" data-strong minlength="12" maxlength="128" autocomplete="new-password"></span></label>
+<p id="accerr" role="alert"></p>
+<button class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>__T_SAVE__</button>
+</form>
+__USERS__
+</div></dialog>
 <dialog id="dlg"></dialog>
+__PWUI__
 <script>
-const T=new URLSearchParams(location.search).get('token'),$=i=>document.getElementById(i);
+const T=__TOKEN__,$=i=>document.getElementById(i);
 const LANG="__LANG__";
-const EN_JS={"Temizle": "Clear","Bilgisayarı Yeniden Başlat": "Restart Computer","Bilgisayar yeniden başlatılacak.": "The computer will be restarted.","Kurulum Dizini (isteğe bağlı)": "Install Directory (optional)","Varsayılan": "Default","Akıcı": "Smooth","Yavaş (KVM kapalı / düşük kaynak)": "Slow (KVM off / low resources)","Kısıtlı (16 GB+ RAM & Vulkan GPU önerilir)": "Limited (16 GB+ RAM & Vulkan GPU recommended)","Genel Ayarlar": "General Settings","Varsayılan RAM (GB)": "Default RAM (GB)","Varsayılan CPU": "Default CPU","Başlangıç Web Portu": "Base Web Port","Bağımlılıkları Kontrol Et / Kur": "Check / Install Dependencies","ZeroVM Karşılama ve İlk Kurulum": "ZeroVM Welcome & First-Time Setup","Sistem Özellikleri": "System Specifications","Gerekli Programlar ve Bağımlılıklar": "Required Programs & Dependencies","Akıcı Çalışacak Sanal Makineler": "Smoothly Supported Virtual Machines","Kurulum Konumu": "Installation Directory","ZeroVM Klasörü": "ZeroVM Folder","Klasör Seç...": "Browse...","Eksikleri Kur ve Başla": "Install Missing & Start","Başla": "Start","Kurulum tamamlandığında bu ekran bir daha gösterilmez.": "Once setup completes, this screen will not be shown again.","Yenile": "Refresh","Dil": "Language","İşletim Sistemi": "Operating System","Ekran Kartı": "Graphics (GPU)","Sanallaştırma": "Virtualization","AKTİF": "ACTIVE","KAPALI": "OFF","Bilinmiyor": "Unknown","Yeni sistem": "New system","Sistem ara": "Search systems","Yedekten geri yükle": "Restore from backup","Yedek": "Backup","Yükle": "Restore","ZeroVM klasörü": "ZeroVM folder","Logoları indir": "Download logos","Logo klasörü": "Logo folder","Logoları sil": "Delete logos","Kaynak kullanımı": "Resource usage","Ortamı kur": "Set up environment","Tamamen kaldır": "Uninstall completely","Çıkış": "Exit","Günlük": "Log","Henüz sistem yok.": "No systems yet.","Eşleşen sistem yok.": "No matching systems.","Henüz sistem yok": "No systems yet","Bir işletim sistemi seçerek ilk sanal makinenizi kurun.": "Install your first virtual machine by choosing an operating system.","Çalışıyor": "Running","Duraklatıldı": "Paused","Yeniden başlıyor": "Restarting","Kapalı": "Off","Başlat": "Start","Kapat": "Shut down","Yeniden başlat": "Restart","Devam ettir": "Resume","Duraklat": "Pause","Zorla kapat": "Force shut down","Donanım": "Hardware","Ayarlar": "Settings","Bellek": "Memory","İşlemci": "Processor","Portlar": "Ports","Yönlendirme": "Forwarding","yok": "none","Not": "Note","Anlık görüntüler": "Snapshots","Görüntü al": "Take snapshot","Henüz anlık görüntü yok.": "No snapshots yet.","Geri dön": "Revert","Sil": "Delete","Dosya paylaşımı": "File sharing","Klasörü aç": "Open folder","Dosyaları buraya bırakın": "Drop files here","Dosya seç": "Choose files","İndir": "Download","Araçlar": "Tools","Klonla": "Clone","Yedek al": "Back up","Günlükleri göster": "Show logs","Depolama klasörü": "Storage folder","İmajı güncelle": "Update image","ISO temizle": "Clean up ISO","Sistemi sil": "Delete system","Vazgeç": "Cancel","Kaydet": "Save","Oluştur": "Create","Ad": "Name","Yönlendirme (2222:22)": "Forwarding (2222:22)","Paylaşım": "Sharing","Açık": "On","Platform": "Platform","Özel ISO": "Custom ISO","Sürüm": "Version","Sistem adı": "System name","ISO bağlantısı (URL)": "ISO link (URL)","Web portu": "Web port","RDP portu": "RDP port","VNC portu": "VNC port","Yedek yok": "No backups","Yedek yok.": "No backups.","Anlık görüntü adı": "Snapshot name","Klonun adı": "Name of the clone","Klon": "Clone","ZeroVM kapatıldı. Sekmeyi kapatabilirsiniz.": "ZeroVM has been shut down. You can close this tab.",
+const EN_JS={"İşlem kaydı ve otomatik yedek": "Activity log and auto backup","Otomatik yedek": "Auto backup","Kapalı sistemler yedeklenir. Panel açık olmalıdır.": "Powered-off systems are backed up. The panel must be running.","Kaç saatte bir (0 = kapalı)": "Every N hours (0 = off)","Saklanacak kopya": "Copies to keep","İşlem kaydı": "Activity log","Henüz işlem kaydı yok.": "No activity yet.","Temizle": "Clear","Bilgisayarı Yeniden Başlat": "Restart Computer","Bilgisayar yeniden başlatılacak.": "The computer will be restarted.","Kurulum Dizini (isteğe bağlı)": "Install Directory (optional)","Varsayılan": "Default","Akıcı": "Smooth","Yavaş (KVM kapalı / düşük kaynak)": "Slow (KVM off / low resources)","Kısıtlı (16 GB+ RAM & Vulkan GPU önerilir)": "Limited (16 GB+ RAM & Vulkan GPU recommended)","Genel Ayarlar": "General Settings","Varsayılan RAM (GB)": "Default RAM (GB)","Varsayılan CPU": "Default CPU","Başlangıç Web Portu": "Base Web Port","Bağımlılıkları Kontrol Et / Kur": "Check / Install Dependencies","ZeroVM Karşılama ve İlk Kurulum": "ZeroVM Welcome & First-Time Setup","Sistem Özellikleri": "System Specifications","Gerekli Programlar ve Bağımlılıklar": "Required Programs & Dependencies","Akıcı Çalışacak Sanal Makineler": "Smoothly Supported Virtual Machines","Kurulum Konumu": "Installation Directory","ZeroVM Klasörü": "ZeroVM Folder","Klasör Seç...": "Browse...","Eksikleri Kur ve Başla": "Install Missing & Start","Başla": "Start","Kurulum tamamlandığında bu ekran bir daha gösterilmez.": "Once setup completes, this screen will not be shown again.","Yenile": "Refresh","Dil": "Language","İşletim Sistemi": "Operating System","Ekran Kartı": "Graphics (GPU)","Sanallaştırma": "Virtualization","AKTİF": "ACTIVE","KAPALI": "OFF","Bilinmiyor": "Unknown","Yeni sistem": "New system","Sistem ara": "Search systems","Yedekten geri yükle": "Restore from backup","Yedek": "Backup","Yükle": "Restore","ZeroVM klasörü": "ZeroVM folder","Logoları indir": "Download logos","Logo klasörü": "Logo folder","Logoları sil": "Delete logos","Kaynak kullanımı": "Resource usage","Ortamı kur": "Set up environment","Tamamen kaldır": "Uninstall completely","Çıkış": "Exit","Günlük": "Log","Henüz sistem yok.": "No systems yet.","Eşleşen sistem yok.": "No matching systems.","Henüz sistem yok": "No systems yet","Bir işletim sistemi seçerek ilk sanal makinenizi kurun.": "Install your first virtual machine by choosing an operating system.","Çalışıyor": "Running","Duraklatıldı": "Paused","Yeniden başlıyor": "Restarting","Kapalı": "Off","Başlat": "Start","Kapat": "Shut down","Yeniden başlat": "Restart","Devam ettir": "Resume","Duraklat": "Pause","Zorla kapat": "Force shut down","Donanım": "Hardware","Ayarlar": "Settings","Bellek": "Memory","İşlemci": "Processor","Portlar": "Ports","Yönlendirme": "Forwarding","yok": "none","Not": "Note","Anlık görüntüler": "Snapshots","Görüntü al": "Take snapshot","Henüz anlık görüntü yok.": "No snapshots yet.","Geri dön": "Revert","Sil": "Delete","Dosya paylaşımı": "File sharing","Klasörü aç": "Open folder","Dosyaları buraya bırakın": "Drop files here","Dosya seç": "Choose files","İndir": "Download","Araçlar": "Tools","Klonla": "Clone","Yedek al": "Back up","Günlükleri göster": "Show logs","Depolama klasörü": "Storage folder","İmajı güncelle": "Update image","ISO temizle": "Clean up ISO","Sistemi sil": "Delete system","Vazgeç": "Cancel","Kaydet": "Save","Oluştur": "Create","Ad": "Name","Yönlendirme (2222:22)": "Forwarding (2222:22)","Paylaşım": "Sharing","Açık": "On","Platform": "Platform","Özel ISO": "Custom ISO","Sürüm": "Version","Sistem adı": "System name","ISO bağlantısı (URL)": "ISO link (URL)","Web portu": "Web port","RDP portu": "RDP port","VNC portu": "VNC port","Yedek yok": "No backups","Yedek yok.": "No backups.","Anlık görüntü adı": "Snapshot name","Klonun adı": "Name of the clone","Klon": "Clone","ZeroVM kapatıldı. Sekmeyi kapatabilirsiniz.": "ZeroVM has been shut down. You can close this tab.",
 "QEMU Donanım": "QEMU Hardware",
 "QEMU Donanım Türleri": "QEMU Hardware Types",
 "Disk Denetleyici": "Disk Controller",
@@ -727,12 +799,29 @@ const osi=(id,name,fam,cls='',inner='')=>{const k=String(id).replace(/_klon\d+$/
  return `<span class="osi ${cls}" style="--c:${c}">${esc(t)}${img}${inner}</span>`};
 document.querySelectorAll('[data-i]').forEach(e=>e.insertAdjacentHTML('afterbegin',ic(e.dataset.i)));
 document.documentElement.lang=LANG;trDom(document.body);
+async function openActivity(){try{const r=await api('/api/activity'),d=document.createElement('dialog');
+ d.innerHTML=`<h3>${t('Otomatik yedek')}</h3><form method="dialog"><p class="hint">${t('Kapalı sistemler yedeklenir. Panel açık olmalıdır.')}</p><label>${t('Kaç saatte bir (0 = kapalı)')}<input name="h" type="number" min="0" max="720" value="${r.auto.hours}"></label><label>${t('Saklanacak kopya')}<input name="k" type="number" min="1" max="30" value="${r.auto.keep}"></label><div class="bar"><button data-free>${LANG==='en'?'Close':'Kapat'}</button><button type="button" class="primary" data-free data-save>${t('Kaydet')}</button></div><h3 style="padding:0">${t('İşlem kaydı')}</h3><div style="max-height:40vh;overflow:auto;font-size:12px">${r.entries.map(e=>`<div>${esc(e.time)} · <b>${esc(e.action)}</b> ${esc(e.target)} · ${esc(e.status)} ${esc(e.detail||'')}</div>`).join('')||t('Henüz işlem kaydı yok.')}</div></form>`;
+ document.body.append(d);d.onclose=()=>d.remove();
+ d.querySelector('[data-save]').onclick=async()=>{if(await act('auto_backup',{hours:d.querySelector('[name=h]').value,keep:d.querySelector('[name=k]').value},null))d.close()};
+ d.showModal()}catch(x){alert(x.message)}}
 let S={vms:[],catalog:[],backups:[]},sel=null,last='';
 const ask=m=>confirm(t(m)+t(' Devam edilsin mi?'));
 async function setLang(l){if(await act('set_lang',{lang:l}))location.reload()}
-async function api(url,opt={}){const r=await fetch(url,{...opt,headers:{'X-Token':T}});const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+async function api(url,opt={}){const r=await fetch(url,{...opt,headers:{'X-Token':T}});if(r.status===403){location.reload()}const j=await r.json();if(!r.ok)throw Error(j.error);return j}
 async function pickHome(targetId='w-home',applyHome=true){try{const el=$(targetId);const r=await api('/api/action',{method:'POST',body:JSON.stringify({action:'pick_home',id:null,data:{current:el?.value||'',apply:applyHome}})});if(r.path&&el)el.value=r.path;if(applyHome)poll()}catch(e){alert(e.message)}}
 async function act(action,data,id=sel){return api('/api/action',{method:'POST',body:JSON.stringify({action,id:['create','restore','stats','setup','save_app_settings','welcome_install','refresh_welcome','pick_home','clear_log','reboot_pc','uninstall','quit','open_backups','open_home','open_icons','fetch_icons','delete_icons','set_lang'].includes(action)?null:id,data})}).then(r=>{if(action==='quit'){document.body.className='bye';document.body.textContent=t('ZeroVM kapatıldı. Sekmeyi kapatabilirsiniz.');return true}poll();return true}).catch(e=>{alert(e.message);return false})}
+async function logout(){await fetch('/logout',{method:'POST',headers:{'X-Token':T}});location.reload()}
+function openAcc(b){const d=$('acc');d.showModal();const r=b.getBoundingClientRect();d.style.left=Math.max(8,Math.min(r.left,innerWidth-d.offsetWidth-8))+'px';d.style.bottom=Math.max(8,innerHeight-r.top+8)+'px'}
+function accView(edit){$('acc-home').hidden=edit;$('acc-edit').hidden=!edit;if($('acc-users'))$('acc-users').hidden=true;if(edit)$('acc-edit').display.focus()}
+function usersView(){$('acc-home').hidden=true;$('acc-users').hidden=false;$('acc-users').elements.current.focus()}
+async function userOp(op,user,btn){const f=$('acc-users'),msg=$('usererr');msg.textContent='';
+ if(!f.elements.current.value){msg.textContent=f.dataset.need;f.elements.current.focus();return}
+ if(op==='delete'&&!confirm(user+': '+f.dataset.sure))return;
+ const password=op==='reset'?btn.closest('details').querySelector('input').value:'';
+ try{await api('/users',{method:'POST',body:JSON.stringify({op,user,password,current:f.elements.current.value})});location.reload()}catch(x){msg.textContent=x.message}}
+function accReset(){$('acc-users')?.reset();$('acc-edit').reset();$('accerr').textContent='';accView(false)}
+async function switchAcc(user){try{await api('/switch',{method:'POST',body:JSON.stringify({user})});location.reload()}catch(x){alert(x.message)}}
+async function saveAcc(e){e.preventDefault();try{await api('/account',{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(e.target)))});location.reload()}catch(x){document.getElementById('accerr').textContent=x.message}}
 async function poll(){try{S=await api('/api/state');draw()}catch(e){}}
 function named(action,title,value){const n=prompt(t(title),value);if(n)act(action,{name:n})}
 function restoreBk(){$('bk').value?act('restore',{name:$('bk').value}):alert(t('Yedek yok.'))}
@@ -743,7 +832,7 @@ function draw0(){
  $('log').textContent=S.log;$('log').scrollTop=1e9;$('busy').hidden=!S.busy;
  drawProg(S.progress,'pbar');drawProg(S.progress,'w-pbar');
  if($('w-log')){$('w-log').textContent=S.log;$('w-log').scrollTop=1e9}
- document.querySelectorAll('button').forEach(b=>b.disabled=S.busy);
+ document.querySelectorAll('button:not([data-free])').forEach(b=>b.disabled=S.busy);
  const key=JSON.stringify([S.first_run,S.welcome,S.vms,S.backups,S.busy,sel,$('q').value,S.icons,S.iconv]);if(key===last)return;last=key;
  document.body.classList.toggle('onboard',!!S.first_run);
  $('welcome-screen').hidden=!S.first_run;
@@ -762,7 +851,7 @@ function draw0(){
   <pre id="w-log">${esc(S.log)}</pre>`;
   drawProg(S.progress,'w-pbar');
   $('lang').value=LANG;
-  document.querySelectorAll('button').forEach(x=>x.disabled=S.busy);return
+  document.querySelectorAll('button:not([data-free])').forEach(x=>x.disabled=S.busy);return
  }
  if(!S.vms.some(v=>v.id===sel))sel=S.vms[0]?.id??null;
  $('bk').innerHTML=S.backups.length?S.backups.map(b=>`<option>${esc(b)}</option>`).join(''):'<option value="">Yedek yok</option>';
@@ -770,7 +859,7 @@ function draw0(){
  $('list').innerHTML=shown.length?shown.map(v=>`<div class="vm ${v.id===sel?'on':''}" data-id="${esc(v.id)}" tabindex="0">${osi(v.id,v.name,v.family,'','<i class="dot '+esc(v.state)+'"></i>')}<div><b>${esc(v.name)}</b><small><span>${ST[v.state]||'Kapalı'}</span><span>${v.cfg.ram_gb} GB${v.arch==='arm64'?' · ARM64':''}</span></small></div></div>`).join(''):`<p class="empty">${S.vms.length?'Eşleşen sistem yok.':'Henüz sistem yok.'}</p>`;
  document.querySelectorAll('.vm').forEach(d=>{d.onclick=()=>{sel=d.dataset.id;draw()};d.onkeydown=e=>{if(e.key==='Enter')d.click()}});
  const v=S.vms.find(x=>x.id===sel);
- if(!v){$('view').innerHTML=`<div class="welcome"><h2>Henüz sistem yok</h2><p>Bir işletim sistemi seçerek ilk sanal makinenizi kurun.</p><button class="primary" onclick="newVM()">${ic('plus')}Yeni sistem</button></div>`;document.querySelectorAll('button').forEach(x=>x.disabled=S.busy);return}
+ if(!v){$('view').innerHTML=`<div class="welcome"><h2>Henüz sistem yok</h2><p>Bir işletim sistemi seçerek ilk sanal makinenizi kurun.</p><button class="primary" onclick="newVM()">${ic('plus')}Yeni sistem</button></div>`;document.querySelectorAll('button:not([data-free])').forEach(x=>x.disabled=S.busy);return}
  const c=v.cfg,b=(a,t,k='',i='')=>`<button class="${k}" onclick="act('${a}')">${i?ic(i):''}${t}</button>`,sb=(a,t,k='',i='')=>`<button class="${k}" onclick="startVM('${a}')">${i?ic(i):''}${t}</button>`;
  const snaps=v.snapshots.length?v.snapshots.map((n,i)=>`<div class="item"><span>${esc(n)}</span><span class="acts"><button class="ico" title="Geri dön" aria-label="Geri dön" onclick="snap('snap_restore',${i})">${ic('undo')}</button><button class="ico danger" title="Sil" aria-label="Sil" onclick="snap('snap_delete',${i})">${ic('trash')}</button></span></div>`).join(''):'<p class="empty">Henüz anlık görüntü yok.</p>';
  const files=v.files.map(n=>`<div class="item"><span>${esc(n)}</span><a class="btn ico" title="İndir" aria-label="İndir" href="/download?token=${T}&id=${encodeURIComponent(v.id)}&name=${encodeURIComponent(n)}">${ic('save')}</a></div>`).join('');
@@ -784,7 +873,7 @@ function draw0(){
  </div>
  <div class="tools"><div class="lbl">Araçlar</div><div class="bar"><button onclick="named('clone','Klonun adı',t('Klon'))">${ic('copy')}Klonla</button>${b('backup','Yedek al','','save')}${b('logs','Günlükleri göster','','term')}${b('open_storage','Depolama klasörü','','drive')}${b('update','İmajı güncelle','','refresh')}<button onclick="ask('Kurulum tamamen bittiyse silin.')&&act('cleanup')">${ic('disc')}ISO temizle</button><span class="sp"></span><button class="ghost danger" onclick="ask('Sistem ve anlık görüntüleri silinecek.')&&act('delete')">${ic('trash')}Sistemi sil</button></div></div>`;
  const d=$('drop');d.ondragover=e=>{e.preventDefault();d.classList.add('over')};d.ondragleave=()=>d.classList.remove('over');d.ondrop=e=>{e.preventDefault();d.classList.remove('over');upload(e.dataTransfer.files)};
- document.querySelectorAll('button').forEach(x=>x.disabled=S.busy)}
+ document.querySelectorAll('button:not([data-free])').forEach(x=>x.disabled=S.busy)}
 function snap(a,i){const n=S.vms.find(v=>v.id===sel).snapshots[i];if(ask(`'${n}' ${t('için işlem yapılacak.')}`))act(a,{name:n})}
 async function upload(files){const id=sel;for(const f of files){try{await api(`/upload?id=${encodeURIComponent(id)}&name=${encodeURIComponent(f.name)}`,{method:'POST',body:f})}catch(e){alert(e.message)}}poll()}
 function form(title,fields,save,ok='Kaydet'){const d=$('dlg');d.innerHTML=`<h3>${title}</h3><form method="dialog">${fields}<div class="bar"><button class="ghost" value="no" formnovalidate>Vazgeç</button><button class="primary" value="ok">${ok}</button></div></form>`;
@@ -896,7 +985,7 @@ for(const r of x.rows){const h=hist[r.name]=[...(hist[r.name]||[]),r.cpu].slice(
 timer=setTimeout(tick,3000)};
 const open=()=>{if(d.open)return;d.textContent='';add('h3',L('Kaynak izleme','Resource monitor'),d);const f=add('form','',d);f.method='dialog';add('div',L('Yükleniyor...','Loading...'),f,'live res');add('button',L('Kapat','Close'),add('div','',f,'bar'),'primary');d.showModal();clearTimeout(timer);tick()};
 d.addEventListener('close',()=>clearTimeout(timer));
-const old=document.querySelector('.foot [data-i=chart]');if(old){old.onclick=open}
+const old=document.getElementById('res-btn');if(old){old.onclick=open}
 /* kısayollar: / ara, N yeni sistem, K kaynaklar */
 document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||document.querySelector('dialog[open]')||document.body.classList.contains('onboard')||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;
 const k=e.key.toLowerCase();if(k==='/'){e.preventDefault();document.getElementById('q').focus()}else if(k==='n'){e.preventDefault();newVM()}else if(k==='k'){e.preventDefault();open()}})})();
@@ -940,16 +1029,25 @@ BIND_HOST = "127.0.0.1"
 LOCK = threading.Lock()
 
 
-JOB = {"busy": False}
+BUSY = {}              # hesap -> özel (tüm sistemi etkileyen) iş mi
+DOCKER_LOCK = threading.Lock()
+RESERVED = {}          # kurulmakta olan sistemlerin ayrılan portları
+CREATE_LOCK = threading.Lock()
 
 
-LOG = []
+LOG = []               # (hesap, metin); boş hesap = herkese açık
+WHO = threading.local()
 
 
 class LogWriter:
     def write(self, text):
-        LOG.append(text)
-        del LOG[:-600]
+        user = getattr(WHO, "user", "") or ""
+        if "[!]" in text:
+            WHO.warned = core.ACTOR.warned = True
+        LOG.append((user, text))
+        mine = [i for i, entry in enumerate(LOG) if entry[0] == user]
+        if len(mine) > 600:  # bir hesabın çıktısı başkasınınkini silmez
+            del LOG[mine[0]]
 
     def flush(self):
         pass
@@ -968,22 +1066,62 @@ def has_kvm():
     return os.path.exists("/dev/kvm")
 
 
-def run_job(func):
-    """Aynı anda tek uzun işlem çalışır."""
+def job_blocked(user, exclusive=False):
+    return user in BUSY or any(BUSY.values()) or (exclusive and bool(BUSY))
+
+
+def locked_docker(docker):
+    with DOCKER_LOCK:
+        return ensure_docker(docker)
+
+
+def move_live(user, new_name=""):
+    """Silinen hesabın canlı günlüğü atılır, adı değişeninki yeni ada taşınır."""
+    LOG[:] = [(new_name if u == user else u, t) for u, t in LOG if u != user or new_name]
+    core._PROGRESS_BY_USER.pop(user, None)
+
+
+def run_job(func, exclusive=False, user=None, label=""):
+    """Her hesap kendi uzun işlemini yürütür; yalnızca kurulum/kaldırma herkesi bekletir."""
+    user = (getattr(WHO, "user", "") or "") if user is None else user
     with LOCK:
-        if JOB["busy"]:
+        if job_blocked(user, exclusive):
             raise ValueError(tr('Başka bir işlem sürüyor.'))
-        JOB["busy"] = True
+        BUSY[user] = exclusive
 
     def work():
+        WHO.user = core.ACTOR.user = user
+        WHO.warned = False
+        status = "hata"
         try:
-            func()
+            result = func()
+            status = "başarısız" if result is False else "uyarı" if WHO.warned else "bitti"
         except Exception as e:
-            print(f"\n[!] Hata: {e}")
+            print("\n" + tr('[!] Hata: {}').format(e))
         finally:
-            JOB["busy"] = False
+            if label:
+                core.record(label, status=status, user=user)
+            with LOCK:
+                BUSY.pop(user, None)
 
     threading.Thread(target=work, daemon=True).start()
+
+
+def auto_backup_loop():
+    tried = {}
+    while True:
+        time.sleep(300)
+        for user in list_users():
+            try:
+                if job_blocked(user) or not get_auto_backup(user)["hours"]:
+                    continue
+                docker = docker_cmd()
+                vms = [v for v in due_backups(docker, user) if time.time() - tried.get(get_vm_id(v), 0) > 3600]
+                if vms:
+                    tried.update({get_vm_id(v): time.time() for v in vms})
+                    run_job(lambda u=user, d=docker, x=vms: run_auto_backups(d, u, x), user=user, label="auto_backup_run")
+            except Exception as e:
+                record("auto_backup", "", "hata", user, e)
 
 
 def find_vm(vm_id):
@@ -1068,7 +1206,7 @@ def fetch_icons():
     """Eksik logoları indirir; var olanlara dokunmaz."""
     os.makedirs(core.ICON_ROOT, exist_ok=True)
     have, ok, missing = list_icons(), 0, []
-    print("[*] Logolar indiriliyor...")
+    print(tr('[*] Logolar indiriliyor...'))
     for key, urls in ICON_SOURCES.items():
         if key in have:
             continue
@@ -1085,7 +1223,7 @@ def fetch_icons():
                 continue
         else:
             missing.append(key)
-    print(f"[+] {ok} logo indirildi." + (tr(' Bulunamayanlar (harf rozeti kalır): {}').format(', '.join(missing)) if missing else ""))
+    print(tr('[+] {} logo indirildi.').format(ok) + (tr(' Bulunamayanlar (harf rozeti kalır): {}').format(', '.join(missing)) if missing else ""))
     if missing and ok == 0:
         print(tr('[i] Hiç logo inmediyse internet bağlantısını kontrol edin.'))
 
@@ -1093,28 +1231,29 @@ def fetch_icons():
 def delete_icons():
     count = len(list_icons())
     remove_tree(core.ICON_ROOT)
-    print(f"[+] {count} logo silindi." if not os.path.lexists(core.ICON_ROOT) else tr('[!] Logo klasörü silinemedi.'))
+    print(tr('[+] {} logo silindi.').format(count) if not os.path.lexists(core.ICON_ROOT) else tr('[!] Logo klasörü silinemedi.'))
 
 
 _WELCOME_CACHE = {}
 
 
-def get_state():
+def get_state(user):
     cpu, ram = get_host_specs()
     docker, vms = docker_cmd(), []
     with LOCK:
-        for vm in get_installed_vms(cpu, ram):
+        for vm in my_vms(get_installed_vms(cpu, ram), user):
             shared = get_shared_dir(vm)
             vms.append({
                 "id": get_vm_id(vm), "name": vm["name"], "family": vm["family"], "arch": get_vm_arch(vm, vm["config"]), "size": vm["size_gb"],
                 "path": vm["path"], "cfg": vm["config"], "hw_summary": format_qemu_hw_summary(vm["config"], vm),
                 "snapshots": list_snapshots(vm), "help": shared_help(vm),
                 "files": sorted(n for n in os.listdir(shared) if os.path.isfile(os.path.join(shared, n))),
-                "state": vm_state(docker, vm) if (is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm)) else (container_state(docker, get_container_name(vm)) if shutil.which("docker") else "")})
+                "state": vm_state(docker, vm)})
         catalog = [{"key": k, "id": get_vm_id(i), "name": i["name"], "family": i["family"], "arch": get_vm_arch(i), "disk": i["default_disk"], "max_ram": hw_caps(i)[0], "max_cpu": hw_caps(i)[1],
                     "disk_type": i.get("disk_type", ""), "vga": i.get("vga", ""), "boot_mode": i.get("boot_mode", "")}
-                   for k, i in OS_CATALOG.items() if not is_vm_installed(i)]
+                   for k, i in ((key, instance_for(val, user)) for key, val in OS_CATALOG.items()) if not is_vm_installed(i)]
     backups = sorted(f for f in os.listdir(core.BACKUP_ROOT) if f.endswith(".tar")) if os.path.isdir(core.BACKUP_ROOT) else []
+    backups = [f for f in backups if owner_of("backup:" + f) == user]
     icons = list_icons()
     first_run = not os.path.exists(core.ENV_READY_FLAG)
     if not _WELCOME_CACHE:
@@ -1139,14 +1278,14 @@ def get_state():
     except (OSError, ValueError, AttributeError):
         pass
     qemu_hw = [{"key": k, "label": tr(lbl), "options": list(opts)} for k, lbl, opts in QEMU_HW_FIELDS]
-    return {"vms": vms, "catalog": catalog, "qemu_hw": qemu_hw, "backups": backups, "busy": JOB["busy"],
+    return {"vms": vms, "catalog": catalog, "qemu_hw": qemu_hw, "backups": backups, "busy": user in BUSY or any(BUSY.values()),
             "first_run": first_run, "welcome": welcome, "app_settings": app_settings,
-            "progress": dict(core.PROGRESS),
+            "progress": dict(core.progress_state(user)),
             "icons": sorted(icons), "iconv": max(icons.values(), default=0),
-            "host": {"cpu": cpu, "ram": ram, "arch": get_host_arch(), "lan_ip": get_lan_ip()}, "log": "".join(LOG)[-8000:]}
+            "host": {"cpu": cpu, "ram": ram, "arch": get_host_arch(), "lan_ip": get_lan_ip()}, "log": "".join(t for u, t in list(LOG) if u in ("", user))[-8000:]}
 
 
-def create_vm(docker, data):
+def create_vm(docker, data, user):
     cpu, ram = get_host_specs()
     if data["os"] == "custom":
         url = data.get("url", "").strip()
@@ -1157,30 +1296,54 @@ def create_vm(docker, data):
             raise ValueError(tr('Özel kurulum için ad ve HTTP(S) bağlantısı gerekli.'))
     else:
         item = OS_CATALOG[data["os"]]
-    if is_name_taken(item):
-        raise ValueError(tr('Bu sistem veya ad zaten kurulu.'))
-    custom_dir = (data.get("storage_dir") or "").strip()
-    custom_dir = os.path.abspath(os.path.expanduser(custom_dir)) if custom_dir else None
-    cfg = assign_free_ports(load_vm_config(item, cpu, ram, custom_dir=custom_dir), get_installed_vms(cpu, ram))
-    for key, low, high in (("ram_gb", 1, ram), ("cpu_cores", 1, cpu), ("disk_gb", 8, 2048)):
-        cfg[key] = int(data[key])
-        if not low <= cfg[key] <= high:
-            raise ValueError(tr('{}: {} ile {} arasında olmalı.').format(key, low, high))
-    for key, _, _ in QEMU_HW_FIELDS:
-        if key in data:
-            cfg[key] = normalize_qemu_hw_value(key, data[key])
-    if "qemu_args" in data:
-        cfg["qemu_args"] = str(data.get("qemu_args") or "").strip()
-    cfg["lan_access"] = bool(data.get("lan_access"))
-    run_job(lambda: start_vm(docker, item, cfg, "1"))
+    with CREATE_LOCK:
+        item = instance_for(item, user)
+        if is_name_taken(item):
+            raise ValueError(tr('Bu sistem veya ad zaten kurulu.'))
+        set_owner(get_vm_id(item), user)
+        custom_dir = (data.get("storage_dir") or "").strip()
+        if custom_dir:
+            # Seçilen klasörün içine asla doğrudan yazma: her sistem kendi alt klasöründe durur.
+            custom_dir = os.path.join(os.path.abspath(os.path.expanduser(custom_dir)), get_vm_id(item))
+            if os.path.isdir(custom_dir) and os.listdir(custom_dir):
+                raise ValueError(tr('Hedef klasör boş değil: {}').format(custom_dir))
+        else:
+            custom_dir = None
+        cfg = assign_free_ports(load_vm_config(item, cpu, ram, custom_dir=custom_dir), get_installed_vms(cpu, ram) + [{"config": c} for c in list(RESERVED.values())])
+        for key, low, high in (("ram_gb", 1, ram), ("cpu_cores", 1, cpu), ("disk_gb", 8, 2048)):
+            cfg[key] = int(data[key])
+            if not low <= cfg[key] <= high:
+                raise ValueError(tr('{}: {} ile {} arasında olmalı.').format(key, low, high))
+        for key, _, _ in QEMU_HW_FIELDS:
+            if key in data:
+                cfg[key] = normalize_qemu_hw_value(key, data[key])
+        if "qemu_args" in data:
+            cfg["qemu_args"] = str(data.get("qemu_args") or "").strip()
+        cfg["lan_access"] = bool(data.get("lan_access"))
+        vm_id = get_vm_id(item)
+        RESERVED[vm_id] = cfg
+
+        def install():
+            try:
+                start_vm(docker, item, cfg, "1")
+            finally:
+                RESERVED.pop(vm_id, None)
+
+        record("create", vm_id, user=user)
+        try:
+            run_job(install)
+        except ValueError:
+            RESERVED.pop(vm_id, None)
+            raise
 
 
 def start_vm(docker, item, cfg, choice):
     if is_arm32(item) or is_ios_vm(item) or is_wsl_qemu_vm(item) or is_android_host():
         launch_container(False, item, cfg, conn_choice=choice, capture_errors=True)
         return
-    if not ensure_docker(docker):
-        return
+    with DOCKER_LOCK:
+        if not ensure_docker(docker):
+            return
     if subprocess.run(docker + ["image", "inspect", item["image"]], capture_output=True).returncode != 0:
         update_image(docker, item["image"])
     launch_container(has_kvm(), item, cfg, conn_choice=choice, capture_errors=True)
@@ -1232,7 +1395,37 @@ def pick_folder_dialog(initial_dir=""):
     return ""
 
 
-def do_action(action, vm_id, data):
+ADMIN_ONLY = {"uninstall", "quit", "delete_icons", "fetch_icons", "save_app_settings", "pick_home", "welcome_install",
+              "setup", "reboot_pc", "open_home", "open_icons", "open_backups", "stats"}
+
+
+def check_access(action, vm_id, data, user):
+    en = get_lang() == "en"
+    denied = "You do not have access to this." if en else "Bu işlem için yetkiniz yok."
+    if vm_id and owner_of(vm_id) != user:
+        raise ValueError(denied)
+    if user != admin_user():
+        if action in ADMIN_ONLY or (action == "create" and (data.get("storage_dir") or "").strip()):
+            raise ValueError(denied)
+        data.pop("qemu_args", None)  # ana makinedeki başka disklere erişilmesin
+    if action == "restore" and owner_of("backup:" + os.path.basename(data["name"])) != user:
+        raise ValueError(denied)
+
+
+def do_action(action, vm_id, data, user):
+    core.ACTOR.user = user
+    try:
+        check_access(action, vm_id, data, user)
+    except ValueError:
+        record(action, vm_id or "", "reddedildi", user)
+        raise
+    if action == "auto_backup":
+        set_auto_backup(user, data.get("hours", 0), data.get("keep", 3))
+        return
+    if action in ("uninstall", "setup", "save_app_settings", "pick_home", "welcome_install") and BUSY:
+        raise ValueError(tr('Başka bir işlem sürüyor.'))
+    if action in ("cleanup", "setup", "save_app_settings", "uninstall", "welcome_install", "fetch_icons", "delete_icons"):
+        record(action, vm_id or "", "istendi", user)
     docker = docker_cmd()
     vm = find_vm(vm_id) if vm_id else None
 
@@ -1240,10 +1433,15 @@ def do_action(action, vm_id, data):
         if vm and (is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm) or is_android_host()):
             run_job(func)
         else:
-            run_job(lambda: ensure_docker(docker) and func())
+            def guarded():
+                if locked_docker(docker):
+                    return func()
+                record(action, vm_id or "", "başarısız", user, "Docker hazır değil")
+                return False
+            run_job(guarded)
 
     if action == "create":
-        create_vm(docker, data)
+        create_vm(docker, data, user)
     elif action in ("web", "rdp"):
         if isinstance(data, dict) and "lan_access" in data:
             vm["config"]["lan_access"] = bool(data["lan_access"])
@@ -1267,9 +1465,10 @@ def do_action(action, vm_id, data):
     elif action == "backup":
         os.makedirs(core.BACKUP_ROOT, exist_ok=True)
         dest = unique_path(core.BACKUP_ROOT, f"{vm_id}-yedek.tar")
+        set_owner("backup:" + os.path.basename(dest), user)
         with_docker(lambda: backup_vm(docker, vm, dest))
     elif action == "restore":
-        run_job(lambda: restore_vm(os.path.join(core.BACKUP_ROOT, os.path.basename(data["name"]))))
+        run_job(lambda: restore_vm(os.path.join(core.BACKUP_ROOT, os.path.basename(data["name"])), user))
     elif action == "logs":
         run_job(lambda: show_logs(docker, vm))
     elif action == "stats":
@@ -1281,7 +1480,7 @@ def do_action(action, vm_id, data):
             raise ValueError(tr('Önce sistemi kapatın.'))
         for path in find_install_media(vm["path"]):
             os.remove(path)
-            print(f"[+] Silindi: {path}")
+            print(tr('[+] Silindi: {}').format(path))
     elif action == "open_shared":
         open_folder(get_shared_dir(vm))
     elif action == "open_storage":
@@ -1296,9 +1495,9 @@ def do_action(action, vm_id, data):
     elif action == "set_lang":
         set_lang(data.get("lang"))
         _WELCOME_CACHE.clear()
-        LOG.clear()
+        LOG[:] = [e for e in LOG if e[0] not in (user, "")]
         if not os.path.exists(core.ENV_READY_FLAG):
-            LOG.append(tr('[*] İlk kurulum: gerekli program ve bağımlılıklar kontrol ediliyor...') + "\n")
+            LOG.append(("", tr('[*] İlk kurulum: gerekli program ve bağımlılıklar kontrol ediliyor...') + "\n"))
     elif action == "open_icons":
         os.makedirs(core.ICON_ROOT, exist_ok=True)
         open_folder(core.ICON_ROOT)
@@ -1309,13 +1508,12 @@ def do_action(action, vm_id, data):
         _WELCOME_CACHE.clear()
         cpu, ram = get_host_specs()
         if os.name == "nt":
-            run_job(lambda: setup_windows(max(4, ram // 2), max(2, cpu // 2)))
+            run_job(lambda: setup_windows(max(4, ram // 2), max(2, cpu // 2)), exclusive=True)
         elif sys.platform == "darwin":
-            run_job(setup_macos)
+            run_job(setup_macos, exclusive=True)
         else:
-            run_job(setup_linux)
+            run_job(setup_linux, exclusive=True)
     elif action == "save_app_settings":
-        global DEFAULT_PORT
         if data.get("lang") in LANGS:
             set_lang(data["lang"])
         home_dir = (data.get("home_dir") or "").strip()
@@ -1331,22 +1529,19 @@ def do_action(action, vm_id, data):
         except (OSError, ValueError):
             pass
         cpu, ram = get_host_specs()
-        for key, lo, hi in (("default_ram", 1, ram), ("default_cpu", 1, cpu), ("default_port", 1024, 65535)):
+        for key, lo, hi in (("default_ram", 1, ram), ("default_cpu", 1, cpu), ("default_port", 1024, 65530)):
             val = str(data.get(key, "")).strip()
             if val:
                 n = int(val)
                 if not lo <= n <= hi:
                     raise ValueError(tr('{}: {} ile {} arasında olmalı.').format(key, lo, hi))
                 saved[key] = n
-        if "default_port" in saved:
-            DEFAULT_PORT = saved["default_port"]
-            core.DEFAULT_PORT = saved["default_port"]
         os.makedirs(core.HOME_DIR, exist_ok=True)
         with open(core.SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump(saved, f, indent=4)
         _WELCOME_CACHE.clear()
     elif action == "clear_log":
-        LOG.clear()
+        LOG[:] = [e for e in LOG if e[0] != user]
     elif action == "reboot_pc":
         if os.name == "nt":
             subprocess.Popen(["shutdown", "/r", "/t", "3"])
@@ -1365,6 +1560,7 @@ def do_action(action, vm_id, data):
         chosen = pick_folder_dialog((data.get("current") or "").strip())
         if chosen and data.get("apply", True):
             set_home_dir(chosen)
+            chosen = core.HOME_DIR
             if _WELCOME_CACHE.get("data"):
                 _WELCOME_CACHE["data"]["specs"]["home_dir"] = chosen
         return {"ok": True, "path": chosen}
@@ -1373,11 +1569,11 @@ def do_action(action, vm_id, data):
         if home_dir:
             set_home_dir(home_dir)
         _WELCOME_CACHE.clear()
-        run_job(first_run_setup)
+        run_job(first_run_setup, exclusive=True)
     elif action == "uninstall":
         _WELCOME_CACHE.clear()
         installed = get_installed_vms(*get_host_specs())
-        run_job(lambda: uninstall_all(docker, installed))  # Docker kapalı olsa da dosyalar silinir
+        run_job(lambda: uninstall_all(docker, installed), exclusive=True)  # Docker kapalı olsa da dosyalar silinir
     else:
         raise ValueError(tr('Bilinmeyen işlem.'))
 
@@ -1403,7 +1599,239 @@ def live_stats():
             "disk_used": disk.used / 1024**3, "disk_total": disk.total / 1024**3}
 
 
+
+LOCK_ACCOUNTS = threading.Lock()
+SESSIONS = {}          # oturum kimliği -> (bitiş zamanı, kullanıcı)
+FAILS = {}             # IP -> (hatalı deneme, son deneme)
+SESSION_TTL = 12 * 3600
+SECURE = False
+
+
+def ensure_cert():
+    cert, key = (os.path.join(core.HOME_DIR, n) for n in ("web-cert.pem", "web-key.pem"))
+    if os.path.isfile(cert) and os.path.isfile(key):
+        return cert, key
+    exe = shutil.which("openssl")
+    if not exe and os.name == "nt":
+        guess = os.path.join(os.environ.get("ProgramFiles", ""), "Git", "usr", "bin", "openssl.exe")
+        exe = guess if os.path.isfile(guess) else None
+    if not exe:
+        return None
+    os.makedirs(core.HOME_DIR, exist_ok=True)
+    san = f"subjectAltName=DNS:localhost,IP:127.0.0.1,IP:{get_lan_ip()}"
+    try:
+        subprocess.run([exe, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "825",
+                        "-subj", "/CN=ZeroVM", "-addext", san, "-keyout", key, "-out", cert],
+                       check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    with contextlib.suppress(OSError):
+        os.chmod(key, 0o600)
+    return cert, key
+
+
+# güçlü parola alanları: göster/gizle, güç çubuğu ve canlı kural listesi
+PW_UI = """<style>
+.pw-wrap{position:relative;display:block}.pw-wrap input{padding-right:44px!important}
+.pw-wrap button.pw-eye{position:absolute;right:4px;bottom:3px;width:36px;height:34px;margin:0;padding:0;display:grid;place-items:center;background:transparent;border:0;color:var(--mute);cursor:pointer}
+.pw-wrap button.pw-eye svg{position:static;transform:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7}
+.pw-wrap button.pw-eye[aria-pressed=true]{color:var(--a)}
+.pw-info{margin:0 0 6px;font-size:12px;color:var(--mute)}
+.pw-bar{height:5px;border-radius:9px;background:var(--line);overflow:hidden}.pw-bar i{display:block;height:100%;width:0;transition:width .2s}
+.pw-info ul{list-style:none;padding:0;margin:8px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;text-align:left}
+.pw-info li::before{content:"○ "}.pw-info li.ok{color:var(--ok,#4ade80)}.pw-info li.ok::before{content:"✓ "}
+</style><script>
+(()=>{const en='__LANG__'==='en';
+const rules=[[p=>[...p].length>=12,'12+ karakter','12+ characters'],[p=>/\\p{Lu}/u.test(p),'Büyük harf','Uppercase'],[p=>/\\p{Ll}/u.test(p),'Küçük harf','Lowercase'],[p=>/\\p{Nd}/u.test(p),'Rakam','Digit'],[p=>/[^\\p{L}\\p{N}]/u.test(p),'Sembol','Symbol'],[(p,n)=>p&&!(n&&p.toLowerCase().includes(n)),'Kullanıcı adı içermez','No username in it']];
+const eye='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+document.querySelectorAll('input[type=password]').forEach(i=>{
+ let w=i.parentNode;if(!w.classList.contains('fld')){w=document.createElement('span');i.before(w);w.append(i)}w.classList.add('pw-wrap');
+ const b=document.createElement('button');b.type='button';b.className='pw-eye';b.innerHTML=eye;b.setAttribute('aria-label',en?'Show password':'Parolayı göster');b.setAttribute('aria-pressed','false');
+ b.onclick=e=>{e.preventDefault();const show=i.type==='password';i.type=show?'text':'password';b.setAttribute('aria-pressed',show)};w.append(b);
+ if(!('strong' in i.dataset))return;
+ const box=document.createElement('div');box.className='pw-info';box.innerHTML='<div class="pw-bar"><i></i></div><ul>'+rules.map(r=>'<li>'+(en?r[2]:r[1])+'</li>').join('')+'</ul>';(i.closest('label')||w).after(box);
+ const user=()=>(i.dataset.user||i.form?.elements.username?.value||'').trim().toLowerCase();
+ const check=()=>{let n=0;box.querySelectorAll('li').forEach((li,k)=>{const ok=!!rules[k][0](i.value,user());li.classList.toggle('ok',ok);n+=ok});const bar=box.querySelector('i');bar.style.width=(i.value?n/rules.length*100:0)+'%';bar.style.background=n===rules.length?'var(--ok,#4ade80)':n>3?'var(--warn,#fbbf24)':'var(--bad)'};
+ i.form.addEventListener('input',check);i.form.addEventListener('reset',()=>setTimeout(check));check()})})();
+</script>"""
+
+LOGIN = """<!doctype html><html lang="__LANG__"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ZeroVM</title>
+<style>
+:root{color-scheme:dark light;--bg:#0e141b;--card:#17212c;--line:#283747;--text:#e8eef4;--mute:#8fa1b3;--a:#4fd1c5;--ink:#06201d;--bad:#f08088}
+@media(prefers-color-scheme:light){:root{--bg:#f2f5f8;--card:#fff;--line:#d3dde6;--text:#14202b;--mute:#586a7b;--a:#0f766e;--ink:#fff;--bad:#b4232f}}
+*{box-sizing:border-box;margin:0}
+body{min-height:100vh;display:grid;place-items:center;padding:20px;font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:var(--text);background:radial-gradient(60rem 40rem at 50% -10%,color-mix(in srgb,var(--a) 16%,transparent),transparent),var(--bg)}
+form{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:36px 32px;box-shadow:0 30px 70px -35px #000b}
+.o{width:34px;height:46px;border:5px solid var(--a);border-radius:50%;margin:0 auto 14px;box-shadow:0 0 30px color-mix(in srgb,var(--a) 55%,transparent)}
+h1{text-align:center;font-size:24px}p{text-align:center;color:var(--mute);margin:4px 0 22px}
+label{display:block;margin-bottom:14px;font-size:13px;color:var(--mute)}
+input{display:block;width:100%;margin-top:6px;padding:11px 13px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
+button{width:100%;margin-top:6px;padding:12px;border:0;border-radius:10px;background:var(--a);color:var(--ink);font:600 15px inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--a);outline-offset:2px}
+.err{color:var(--bad);margin:0 0 14px}
+.note{font-size:12px;margin:14px 0 0}
+</style><form method="post" action="/login"><div class="o"></div><h1>ZeroVM</h1>__BODY__</form>__PWUI__</html>"""
+
+
+def login_page(authed, error="", register=False):
+    en = get_lang() == "en"
+    t = lambda a, b: b if en else a
+    register = register or not has_accounts()
+    def field(name, label, extra="", kind="password"):
+        return f'<label>{label}<input type="{kind}" name="{name}" required {extra}></label>'
+    user = field("username", t("Kullanıcı adı", "Username"), 'autofocus autocomplete="username" maxlength="32"', "text")
+    if register:
+        body = f"<p>{t('Hesap oluşturun', 'Create an account')}</p>"
+        fields = "" if authed else field("key", t("Erişim anahtarı (sunucu çıktısında)", "Access key (see server output)"))
+        fields += user + field("password", t("Güçlü parola", "Strong password"), 'data-strong minlength="12" maxlength="128" autocomplete="new-password"')
+        fields += field("again", t("Parola (tekrar)", "Repeat password"), 'minlength="12" maxlength="128" autocomplete="new-password"')
+        button, link = t("Hesap oluştur", "Create account"), ("/", t("Girişe dön", "Back to sign in"))
+    else:
+        body = f"<p>{t('Hesabınıza giriş yapın', 'Sign in to your account')}</p>"
+        fields = user + field("password", t("Parola", "Password"), 'autocomplete="current-password"')
+        button, link = t("Giriş yap", "Sign in"), ("/register", t("Hesap oluştur", "Create account"))
+    if error:
+        body += f'<p class="err" role="alert">{error}</p>'
+    # hesabı yalnızca yönetici açar: giriş ekranında kayıt bağlantısı yoktur
+    foot = f'<p class="note"><a style="color:var(--a)" href="{link[0]}">{link[1]}</a></p>' if register and has_accounts() else ""
+    if not register:
+        foot = f'<p class="note">{t("Hesap açmak için yöneticiye başvurun.", "Ask the administrator for an account.")}</p>'
+    action = "/register" if register else "/login"
+    page = LOGIN.replace('action="/login"', f'action="{action}"').replace("__LANG__", get_lang())
+    page = page.replace("__PWUI__", PW_UI.replace("__LANG__", get_lang()))
+    return page.replace("__BODY__", body + fields + f"<button>{button}</button>" + foot).encode()
+
+
+STAMPS = {}            # oturum kimliği -> parola damgası
+WEAK = set()           # zayıf parolayla açılmış oturumlar
+
+
+def session_user(sid):
+    until, user = SESSIONS.get(sid, (0, ""))
+    stamp = account_stamp(user) if until > time.time() else ""
+    return user if stamp and STAMPS.get(sid) == stamp else ""
+
+
+def wait_time(*keys):
+    """Kalan bekleme (sn). 5. hatadan sonra 1 dakika; her yeni hatada iki katı, en çok 15 dakika."""
+    left = 0
+    for key in keys:
+        count, last = FAILS.get(key, (0, 0))
+        if count >= 5:
+            left = max(left, int(last + min(60 * 2 ** min(count - 5, 4), 900) - time.time()))
+    return left
+
+
+def add_fail(*keys):
+    for key in keys:
+        count, last = FAILS.get(key, (0, 0))
+        FAILS[key] = (1 if time.time() - last > 3600 else count + 1, time.time())
+
+
+def too_many(seconds):
+    minutes = seconds // 60 + 1
+    return f"Too many attempts. Wait {minutes} min." if get_lang() == "en" else f"Çok fazla deneme. {minutes} dakika bekleyin."
+
+
+def verify_current(ip, user, password):
+    """Hassas işlemlerden önce parolayı yeniden sorar; deneme yanılmayı sınırlar."""
+    keys = (ip, "user:" + user)
+    if wait_time(*keys):
+        raise ValueError(too_many(wait_time(*keys)))
+    if not check_account(user, password):
+        add_fail(*keys)
+        raise ValueError("Current password is wrong." if get_lang() == "en" else "Mevcut parola yanlış.")
+    for key in keys:
+        FAILS.pop(key, None)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 120
+
+    def session(self):
+        m = re.search(rf"(?:^|; )zvs{self.server.server_port}=([^;]*)", self.headers.get("Cookie") or "")
+        sid = m[1] if m else ""
+        return sid if session_user(sid) else ""
+
+    def cookie(self, name, value):
+        flags = "; Path=/; HttpOnly; SameSite=Strict" + ("; Secure" if SECURE else "") + ("" if value else "; Max-Age=0")
+        return ("Set-Cookie", f"{name}{self.server.server_port}={value}{flags}")
+
+    def wallet(self):
+        """Bu tarayıcıda oturumu açık hesaplar: kullanıcı -> oturum kimliği."""
+        if not self.session():
+            return {}  # geçerli oturum yoksa başka hesaplara da geçilemez
+        m = re.search(rf"(?:^|; )zvw{self.server.server_port}=([^;]*)", self.headers.get("Cookie") or "")
+        found = {}
+        for sid in (m[1].split(".") if m else []) + [self.session()]:
+            user = session_user(sid)
+            if user:
+                found[user] = sid
+        return found
+
+    def redirect(self, sid=None, others=()):
+        extra = [("Location", "/")]
+        if sid is not None:
+            extra.append(self.cookie("zvs", sid))
+            extra.append(self.cookie("zvw", ".".join(others)))
+        self.reply(303, b"", "text/plain", extra)
+
+    def new_session(self, user, weak=False):
+        keep = self.wallet()
+        old = keep.pop(user, None)
+        SESSIONS.pop(old, None)
+        sid = secrets.token_urlsafe(32)
+        SESSIONS[sid] = (time.time() + SESSION_TTL, user)
+        STAMPS[sid] = account_stamp(user)
+        if weak:
+            WEAK.add(sid)
+        self.redirect(sid, [*list(keep.values())[-4:], sid])  # en çok 5 hesap
+
+    def show_login(self, error="", code=200, register=False):
+        page = login_page(bool(self.session()), error, register)
+        self.reply(code, page, "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
+
+    def login(self, register):
+        en = get_lang() == "en"
+        register = register or not has_accounts()
+        ip = self.client_address[0]
+        size = int(self.headers.get("Content-Length", 0))
+        if not 0 <= size <= 4096:
+            return self.show_login(code=413)
+        form = dict(urllib.parse.parse_qsl(self.rfile.read(size).decode("utf-8", "replace")))
+        name, password = form.get("username", ""), form.get("password", "")
+        name = name.strip().lower()
+        keys = (ip, "user:" + name)
+        if wait_time(*keys):
+            return self.show_login(too_many(wait_time(*keys)), 429, register)
+        if not register:
+            if not check_account(name, password):
+                add_fail(*keys)
+                if name in list_users():
+                    record("login", ip, "başarısız", name)
+                return self.show_login("Wrong username or password." if en else "Kullanıcı adı veya parola yanlış.", 401)
+            for key in keys:
+                FAILS.pop(key, None)
+            record("login", ip, user=name)
+            return self.new_session(name, bool(password_issues(password, name)))
+        # ilk hesap erişim anahtarıyla açılır; sonrakileri yalnızca yönetici açar
+        first = not has_accounts()
+        if first:
+            if not secrets.compare_digest(form.get("key", "").encode(), TOKEN.encode()):
+                add_fail(ip)
+                return self.show_login("Wrong access key." if en else "Erişim anahtarı yanlış.", 401, True)
+        elif session_user(self.session()) != admin_user():
+            return self.show_login("Only the administrator can create accounts." if en else "Hesabı yalnızca yönetici açabilir.", 403)
+        if password != form.get("again"):
+            return self.show_login("Passwords do not match." if en else "Parolalar eşleşmiyor.", 400, True)
+        with LOCK_ACCOUNTS:
+            error = create_account(name, password)
+        if error:
+            return self.show_login(error, 400, True)
+        if first:
+            return self.new_session(name)
+        self.redirect()  # yönetici kendi oturumunda kalır
+
     def log_message(self, *args):
         pass
 
@@ -1417,28 +1845,93 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         except ConnectionError:
-            pass  # tarayıcı yanıtı beklemeden bağlantıyı kapattı (sekme kapatma, yenileme)
+            pass  # tarayıcı yanıtı beklemeden bağlantıyı kapattı
 
-    def allowed(self, query):
-        # Yalnızca yerel adres (veya --host 0.0.0.0 ise herhangi bir Host) + gizli anahtar.
+    def host_ok(self):
         host = (self.headers.get("Host") or "").split(":")[0]
-        token = self.headers.get("X-Token") or query.get("token", "")
-        host_ok = True if BIND_HOST == "0.0.0.0" else (host in ("127.0.0.1", "localhost", BIND_HOST))
-        return host_ok and secrets.compare_digest(token.encode(), TOKEN.encode())
+        return BIND_HOST == "0.0.0.0" or host in ("127.0.0.1", "localhost", BIND_HOST)
+
+    def allowed(self):
+        return self.host_ok() and has_accounts() and bool(self.session())
 
     def do_GET(self):
+        WHO.user = SESSIONS.get(self.session(), (0, ""))[1]
         url = urllib.parse.urlsplit(self.path)
         query = dict(urllib.parse.parse_qsl(url.query))
         try:
-            if not self.allowed(query):
+            if url.path == "/" and self.host_ok():
+                if "token" in query:  # anahtar yalnızca ilk şifre kurulumunda işe yarar
+                    if not has_accounts() and secrets.compare_digest(query["token"].encode(), TOKEN.encode()):
+                        return self.show_login()
+                    return self.redirect()
+                if not self.allowed():
+                    return self.show_login()
+                out = ("Sign out" if get_lang() == "en" else "Hesaptan çıkış yap")
+                new = "Create account" if get_lang() == "en" else "Hesap oluştur"
+                user = SESSIONS[self.session()][1]
+                en = get_lang() == "en"
+                page = PAGE if user == admin_user() else PAGE.replace('<body class="', '<body class="user ')
+                for key, tr_text, en_text in (("TITLE", "Hesap ayarları", "Account settings"), ("DISPLAY", "Görünen ad", "Display name"),
+                                              ("USER", "Kullanıcı adı", "Username"), ("CUR", "Mevcut parola (ad veya parola değişirken)", "Current password (to change name or password)"),
+                                              ("NEW", "Yeni parola (isteğe bağlı)", "New password (optional)"), ("SAVE", "Kaydet", "Save"),
+                                              ("MANAGE", "Hesabımı yönet", "Manage my account"), ("BACK", "Geri", "Back"),
+                                              ("ADD", "Başka hesapla giriş yap", "Sign in to another account"),
+                                              ("ADMIN", "Yönetici", "Administrator"), ("STD", "Standart kullanıcı", "Standard user")):
+                    page = page.replace(f"__T_{key}__", en_text if en else tr_text)
+                safe = lambda v: v.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace("_", "&#95;")
+                swap = "Switch" if en else "Geç"
+                others = "".join(
+                    f'<button type="button" class="row acct" data-user="{safe(u)}" onclick="switchAcc(this.dataset.user)">'
+                    f'<span class="av">{safe(display_name(u)[:1].upper())}</span><span>{safe(display_name(u))}<small>@{safe(u)}</small></span>'
+                    f'<small>{swap}</small></button>' for u in self.wallet() if u != user)
+                page = page.replace("__ACCOUNTS__", others)
+                L = lambda a, b: b if en else a
+                ico = lambda d: f'<svg viewBox="0 0 24 24" aria-hidden="true">{d}</svg>'
+                arrow = ico('<path d="M9 6l6 6-6 6"/>')
+                lock = ico('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>')
+                weak = self.session() in WEAK
+                page = page.replace("__WEAK__", f'<button type="button" class="row warn" onclick="accView(true)">{lock}<span>{L("Parolan zayıf, değiştir", "Weak password, change it")}</span>{arrow}</button>' if weak else "")
+                if weak:
+                    page = page.replace('class="me"', 'class="me weak"')
+                rows = panel = ""
+                if user == admin_user():
+                    group = ico('<circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-4 3-6 7-6s7 2 7 6M16 4.5a3.5 3.5 0 0 1 0 7M18 14c2.500 1 4 3 4 6"/>').replace("2.500", "2.5")
+                    plus = ico('<circle cx="10" cy="8" r="4"/><path d="M2 21c0-4.400 3.600-7 8-7M18 14v6M15 17h6"/>').replace("4.400", "4.4").replace("3.600", "3.6")
+                    rows = (f'<button type="button" class="row" onclick="usersView()">{group}<span>{L("Kullanıcıları yönet", "Manage users")}</span>{arrow}</button>'
+                            f'<button type="button" class="row" onclick="location.href=\'/register\'">{plus}<span>{new}</span>{arrow}</button>')
+                    cards = "".join(
+                        f'<details data-user="{safe(u)}"><summary><span class="av">{safe(display_name(u)[:1].upper())}</span><span>{safe(display_name(u))}<small>@{safe(u)}</small></span></summary>'
+                        f'<label>{L("Yeni parola", "New password")}<input type="password" data-strong data-user="{safe(u)}" maxlength="128" autocomplete="new-password"></label>'
+                        f'<div class="pair"><button type="button" class="primary" onclick="userOp(\'reset\',this.closest(\'details\').dataset.user,this)">{L("Parolayı sıfırla", "Reset password")}</button>'
+                        f'<button type="button" class="danger" onclick="userOp(\'delete\',this.closest(\'details\').dataset.user,this)">{L("Hesabı sil", "Delete account")}</button></div></details>'
+                        for u in list_users() if u != user) or f'<p class="hint">{L("Başka hesap yok.", "No other accounts.")}</p>'
+                    back = ico('<path d="M15 6l-6 6 6 6"/>')
+                    panel = (f'<form id="acc-users" class="acc" onsubmit="return false" hidden data-need="{L("Önce kendi parolanızı girin.", "Enter your own password first.")}" '
+                             f'data-sure="{L("hesabı silinsin mi? Sistemleri size geçer.", "delete this account? Its systems move to you.")}">'
+                             f'<div class="acc-top"><button type="button" class="ghost back" onclick="accReset()" aria-label="{L("Geri", "Back")}">{back}</button><h3>{L("Kullanıcılar", "Users")}</h3></div>'
+                             f'<label>{L("Yönetici parolanız", "Your administrator password")}<input name="current" type="password" autocomplete="current-password"></label>'
+                             f'{cards}<p id="usererr" role="alert"></p></form>')
+                page = page.replace("__ADMINROWS__", rows).replace("__USERS__", panel).replace("__PWUI__", PW_UI.replace("__LANG__", get_lang()))
+                page = page.replace('value="__USER__"', f'value="{safe(user)}"')
+                html = page.replace("__TOKEN__", json.dumps(self.session())).replace("__LOGOUT__", out).replace("__NEWACC__", new).replace("__UNAME__", safe(user)).replace("__DISPLAY__", safe(display_name(user))).replace("__LANG__", get_lang()).replace("__ONBOARD__", "onboard" if not os.path.exists(core.ENV_READY_FLAG) else "")
+                return self.reply(200, html.encode(), "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
+            if url.path == "/signin" and self.host_ok():  # açık oturuma hesap ekleme
+                return self.show_login()
+            if url.path == "/register" and self.host_ok():
+                if has_accounts() and session_user(self.session()) != admin_user():
+                    return self.redirect()
+                return self.show_login(register=True)
+            if not self.allowed():
                 return self.reply(403, {"error": tr('Yetkisiz. Programın açtığı adresi kullanın.')})
-            if url.path == "/":
-                html = PAGE.replace("__LANG__", get_lang()).replace("__ONBOARD__", "onboard" if not os.path.exists(core.ENV_READY_FLAG) else "")
-                return self.reply(200, html.encode(), "text/html; charset=utf-8")
             if url.path == "/api/state":
-                return self.reply(200, get_state())
+                return self.reply(200, get_state(SESSIONS[self.session()][1]))
+            if url.path == "/api/activity":
+                me = SESSIONS[self.session()][1]
+                return self.reply(200, {"entries": read_activity(me), "auto": get_auto_backup(me)})
             if url.path == "/api/stats":
-                return self.reply(200, live_stats())
+                stats = live_stats()
+                stats["rows"] = [r for r in stats["rows"] if owner_of(r["name"]) == SESSIONS[self.session()][1]]
+                return self.reply(200, stats)
             if url.path == "/icon":
                 path = find_icon(query.get("key", ""))
                 if not path:
@@ -1450,6 +1943,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                       (("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox"),
                                        ("Cache-Control", "no-cache")))
             if url.path == "/download":
+                check_access("", query["id"], {}, SESSIONS[self.session()][1])
                 path = os.path.join(get_shared_dir(find_vm(query["id"])), os.path.basename(query["name"]))
                 if os.path.islink(path) or not os.path.isfile(path):
                     return self.reply(404, {"error": tr('Dosya yok.')})
@@ -1461,19 +1955,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 with open(path, "rb") as f:
                     return shutil.copyfileobj(f, self.wfile)
-            self.reply(404, {"error": "Yok."})
+            self.reply(404, {"error": tr('Yok.')})
         except Exception as e:
             self.reply(400, {"error": str(e)})
 
     def do_POST(self):
+        WHO.user = SESSIONS.get(self.session(), (0, ""))[1]
         url = urllib.parse.urlsplit(self.path)
         query = dict(urllib.parse.parse_qsl(url.query))
         try:
-            if not self.headers.get("X-Token") or not self.allowed(query):
-                return self.reply(403, {"error": "Yetkisiz."})
+            if url.path in ("/login", "/register") and self.host_ok():
+                return self.login(url.path == "/register")
+            if not self.allowed() or not secrets.compare_digest((self.headers.get("X-Token") or "").encode(), self.session().encode()):
+                return self.reply(403, {"error": tr('Yetkisiz. Programın açtığı adresi kullanın.')})
+            if url.path == "/logout":
+                for sid in self.wallet().values():  # bu tarayıcıdaki tüm hesaplar kapanır
+                    SESSIONS.pop(sid, None)
+                return self.redirect("")
             left = int(self.headers.get("Content-Length", 0))
             res = None
+            user = SESSIONS[self.session()][1]
             if url.path == "/upload":
+                check_access("", query["id"], {}, user)
                 folder = get_shared_dir(find_vm(query["id"]))
                 path = unique_path(folder, os.path.basename(query["name"]))
                 with open(path, "wb") as f:
@@ -1486,11 +1989,57 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 print(tr('[+] Gönderildi: {}').format(path))
             else:
                 req = json.loads(self.rfile.read(left))
+                if url.path == "/switch":
+                    accounts = self.wallet()
+                    sid = accounts.get(str(req.get("user")))
+                    if not sid:
+                        raise ValueError("Sign in to this account again." if get_lang() == "en" else "Bu hesaba yeniden giriş yapın.")
+                    return self.reply(200, {"ok": True}, extra=(self.cookie("zvs", sid), self.cookie("zvw", ".".join(accounts.values()))))
+                if url.path == "/account":
+                    if req["password"] or req["username"].strip().lower() not in ("", user):
+                        verify_current(self.client_address[0], user, req["current"])
+                    if req["username"].strip().lower() not in ("", user) and user in BUSY:
+                        raise ValueError(tr('Başka bir işlem sürüyor.'))
+                    me = self.session()  # parola değişmeden önce al: sonrasında damga tutmaz
+                    with LOCK_ACCOUNTS:
+                        error, name = update_account(user, req["display"], req["username"], req["current"], req["password"])
+                    if error:
+                        raise ValueError(error)
+                    if name != user:
+                        move_live(user, name)
+                    for sid, (until, u) in list(SESSIONS.items()):
+                        if u == user and (sid == me or not req["password"]):
+                            SESSIONS[sid] = (until, name)
+                            STAMPS[sid] = account_stamp(name)
+                        elif u == user:
+                            del SESSIONS[sid]  # parola değişti: diğer oturumlar kapanır
+                    if req["password"]:
+                        WEAK.discard(me)
+                    return self.reply(200, {"ok": True})
+                if url.path == "/users":
+                    if user != admin_user():
+                        raise ValueError("Administrator only." if get_lang() == "en" else "Yalnızca yönetici yapabilir.")
+                    verify_current(self.client_address[0], user, str(req.get("current", "")))
+                    target = str(req.get("user"))
+                    if req.get("op") == "delete" and target in BUSY:
+                        raise ValueError(tr('Başka bir işlem sürüyor.'))
+                    with LOCK_ACCOUNTS:
+                        if req.get("op") == "delete":
+                            error = delete_account(user, target)
+                        else:
+                            error = reset_password(user, target, str(req.get("password", "")))
+                    if error:
+                        raise ValueError(error)
+                    if req.get("op") == "delete":
+                        move_live(target)
+                    FAILS.pop("user:" + target, None)
+                    return self.reply(200, {"ok": True})
                 if req["action"] == "quit":
+                    check_access("quit", None, {}, user)
                     threading.Thread(target=self.server.shutdown, daemon=True).start()
                     res = None
                 else:
-                    res = do_action(req["action"], req.get("id"), req.get("data") or {})
+                    res = do_action(req["action"], req.get("id"), req.get("data") or {}, user)
             self.reply(200, res if isinstance(res, dict) else {"ok": True})
         except Exception as e:
             self.reply(400, {"error": str(e)})
@@ -1507,24 +2056,35 @@ def parse_web_args():
     parser.add_argument("--headless", action="store_true", help="Run in headless/TTY server mode")
     parser.add_argument("--ssl-cert", default=os.environ.get("ZEROVM_SSL_CERT", ""), help="TLS certificate path for HTTPS")
     parser.add_argument("--ssl-key", default=os.environ.get("ZEROVM_SSL_KEY", ""), help="TLS private key path for HTTPS")
+    parser.add_argument("--http", action="store_true", help="Disable HTTPS (only behind a TLS reverse proxy or SSH tunnel)")
+    parser.add_argument("--reset-accounts", action="store_true", help="Delete all accounts and create a new one")
     return parser.parse_args()
 
 
 def main():
-    global BIND_HOST, TOKEN
+    global BIND_HOST, TOKEN, SECURE
     args = parse_web_args()
     if args.headless:
         os.environ["ZEROVM_HEADLESS"] = "1"
     TOKEN = args.token.strip() if args.token else _load_or_create_web_token()
-    BIND_HOST = args.host or os.environ.get("ZEROVM_WEB_HOST") or ("0.0.0.0" if is_headless() else "127.0.0.1")
+    BIND_HOST = args.host or os.environ.get("ZEROVM_WEB_HOST") or "127.0.0.1"
     migrate_old_layout()
     server = http.server.ThreadingHTTPServer((BIND_HOST, args.port), Handler)
+    if args.reset_accounts:
+        reset_accounts()
+    if bool(args.ssl_cert) != bool(args.ssl_key):
+        sys.exit("--ssl-cert and --ssl-key must be given together")
     scheme = "http"
-    if args.ssl_cert and args.ssl_key:
+    if not args.http:
+        pair = (args.ssl_cert, args.ssl_key) if args.ssl_cert else ensure_cert()
+        if not pair:
+            sys.exit("HTTPS certificate could not be created: install OpenSSL, pass --ssl-cert/--ssl-key, or use --http.")
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(certfile=args.ssl_cert, keyfile=args.ssl_key)
-        server.socket = ctx.wrap_socket(server.socket, server_side=True)
-        scheme = "https"
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(certfile=pair[0], keyfile=pair[1])
+        # el sıkışma istek iş parçacığında yapılsın; yavaş bir istemci diğerlerini bekletmesin
+        server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+        scheme, SECURE = "https", True
     local_url = f"{scheme}://127.0.0.1:{server.server_port}/?token={TOKEN}"
     lan_url = f"{scheme}://{get_lan_ip()}:{server.server_port}/?token={TOKEN}" if BIND_HOST == "0.0.0.0" else ""
     display_url = lan_url or local_url
@@ -1547,7 +2107,7 @@ def main():
                     pass
             if resume_after_reboot:
                 print(tr('[*] Önceki kurulum devam ettiriliyor...'))
-                run_job(first_run_setup)
+                run_job(first_run_setup, exclusive=True)
             else:
                 print(tr('[*] İlk kurulum: gerekli program ve bağımlılıklar kontrol ediliyor...'))
             def _warm():
@@ -1565,6 +2125,7 @@ def main():
             print(tr("[!] Docker bulunamadı. 'Ortamı Kur' düğmesine basın."))
         if not args.no_browser and not is_headless():
             open_url(local_url, lan_url=lan_url or None)
+        threading.Thread(target=auto_backup_loop, daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:

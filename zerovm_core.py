@@ -5,9 +5,9 @@ import http.client
 import hashlib
 import json
 import os
-import pathlib
 import platform
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -311,6 +311,16 @@ PROGRESS = {"active": False, "label": "", "pct": 0, "done_mb": 0, "total_mb": 0}
 STREAM_FN = None
 
 
+_PROGRESS_BY_USER = {}
+
+
+def progress_state(user=None):
+    user = getattr(ACTOR, "user", "") if user is None else user
+    if not user:
+        return PROGRESS
+    return _PROGRESS_BY_USER.setdefault(user, {"active": False, "label": "", "pct": 0, "done_mb": 0, "total_mb": 0})
+
+
 def run_stream(cmd, **kw):
     if STREAM_FN is not None:
         return STREAM_FN(cmd)
@@ -360,12 +370,35 @@ ENV_READY_FLAG = os.path.join(HOME_DIR, ".env_ready")
 WELCOME_DONE_FLAG = os.path.join(HOME_DIR, ".welcome_done")
 
 
+# ZeroVM'in kendi veri klasöründe oluşturduğu girdiler.
+HOME_ENTRIES = {"vms", "shared", "snapshots", "backups", "icons", "tools", "novnc", "registry.json", "activity",
+                ".env_ready", ".welcome_done", "settings.json", ".macos_certs.pem", ".DS_Store",
+                "web-cert.pem", "web-key.pem"}
+
+
+def home_is_shared(path):
+    """Klasörde ZeroVM'e ait olmayan şeyler var mı (ör. kullanıcının ev dizini)?"""
+    try:
+        names = os.listdir(path)
+    except OSError:
+        return False
+    return any(n not in HOME_ENTRIES and not n.startswith("registry.json.") and not n.endswith(".tmp") for n in names)
+
+
+def safe_home_dir(path):
+    """Dolu bir kullanıcı klasörü seçilirse veri, altındaki ZeroVM klasörüne yazılır."""
+    marked = any(os.path.isfile(os.path.join(path, n)) for n in ("registry.json", ".env_ready"))
+    if not marked and home_is_shared(path):
+        return os.path.join(path, "ZeroVM")
+    return path
+
+
 def set_home_dir(new_dir):
     global HOME_DIR, DEFAULT_STORAGE_ROOT, SHARED_ROOT, SNAPSHOT_ROOT, BACKUP_ROOT, ICON_ROOT, TOOLS_ROOT, REGISTRY_FILE, ENV_READY_FLAG, WELCOME_DONE_FLAG, SETTINGS_FILE
     cleaned = _clean_dir_path(new_dir)
     if not cleaned:
         return
-    HOME_DIR = cleaned
+    HOME_DIR = safe_home_dir(cleaned)
     DEFAULT_STORAGE_ROOT = os.path.join(HOME_DIR, "vms")
     SHARED_ROOT = os.path.join(HOME_DIR, "shared")
     SNAPSHOT_ROOT = os.path.join(HOME_DIR, "snapshots")
@@ -396,6 +429,93 @@ OLD_FILES = [
 
 
 SETTINGS_FILE = os.path.join(HOME_DIR, "settings.json")     # dil gibi kullanıcı ayarları
+
+
+# ---------------- işlem kaydı (her hesabın kendi dosyası) ----------------
+ACTOR = threading.local()  # web panelinde işi yapan hesap; terminalde CURRENT_USER
+_ACTIVITY_LOCK = threading.Lock()
+_REG_LOCK = threading.RLock()
+ACTIVITY_MAX = 1024 * 1024
+
+
+def actor():
+    return getattr(ACTOR, "user", "") or CURRENT_USER
+
+
+def activity_file(user):
+    return os.path.join(HOME_DIR, "activity", user + ".jsonl")
+
+
+def record(action, target="", status="ok", user=None, detail=""):
+    """Kayıt yazılamaması asıl işlemi durdurmaz. Parola gibi gizli bilgi yazılmaz."""
+    user = user or actor()
+    if not re.fullmatch(r"[a-z0-9_.-]{3,32}", user or ""):
+        return
+    path = activity_file(user)
+    line = json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "action": action, "target": target,
+                       "status": status, "detail": str(detail)[:200]}, ensure_ascii=False) + "\n"
+    try:
+        with _ACTIVITY_LOCK:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if os.path.isfile(path) and os.path.getsize(path) > ACTIVITY_MAX:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    lines = f.readlines()
+                with open(path, "w", encoding="utf-8") as f:
+                    f.writelines(lines[len(lines) // 2:])
+            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
+                f.write(line)
+    except OSError:
+        pass
+
+
+def read_activity(user, limit=200):
+    """En yeni kayıt başta."""
+    entries = []
+    try:
+        with open(activity_file(user), "r", encoding="utf-8", errors="replace") as f:
+            for line in f.readlines()[-limit:]:
+                try:
+                    entries.append(json.loads(line))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return entries[::-1]
+
+
+def move_activity(user, new_name=""):
+    """Ad değişince kayıt taşınır; silinen hesabınki kenara alınır (aynı adlı yeni hesap göremez)."""
+    src = activity_file(user)
+    dest = activity_file(new_name) if new_name else f"{src}.silinen-{time.time_ns()}"
+    try:
+        with _ACTIVITY_LOCK:
+            if os.path.isfile(src):
+                os.replace(src, dest)
+    except OSError:
+        pass
+
+
+def logged(action, index):
+    """index: sistemin (ya da arşivin) konumsal argüman sırası. İç içe çağrılar bir kez yazılır."""
+    def wrap(func):
+        def run(*args, **kwargs):
+            if getattr(ACTOR, "depth", 0):
+                return func(*args, **kwargs)
+            item = args[index]
+            target = os.path.basename(item) if isinstance(item, str) else get_vm_id(item)
+            name = f"{action}:{args[index + 1]}" if action == "power" else action
+            status = "hata"
+            ACTOR.depth, ACTOR.warned = 1, False
+            try:
+                result = func(*args, **kwargs)
+                status = ("başarısız" if result is False else "tamam" if result is True
+                          else "uyarı" if ACTOR.warned else "çalıştırıldı")
+                return result
+            finally:
+                ACTOR.depth = 0
+                record(name, target, status)
+        return run
+    return wrap
 LANGS = ("tr", "en")
 _LANG = []
 
@@ -522,14 +642,15 @@ EN = {
     '  KVM Hızı          : {}': '  KVM Speed         : {}',
     '  ZeroVM Başlatıyor : {} ({})': '  Starting ZeroVM   : {} ({})',
     '  [0] Geri Dön': '  [0] Back',
-    '  [1] Sistem\n  [2] Güç\n  [3] Dosya\n  [4] Yedek\n  [5] Araçlar\n  [7] Anlık Görüntü\n  [8] Dil / Language': '  [1] System\n  [2] Power\n  [3] Files\n  [4] Backup\n  [5] Tools\n  [7] Snapshot\n  [8] Dil / Language',
+    '  [1] Sistem\n  [2] Güç\n  [3] Dosya\n  [4] Yedek\n  [5] Araçlar\n  [6] Anlık Görüntü\n  [7] Dil / Language': '  [1] System\n  [2] Power\n  [3] Files\n  [4] Backup\n  [5] Tools\n  [6] Snapshot\n  [7] Dil / Language',
     '  [1] Web Tarayıcısı (noVNC - Tarayıcıda {})': '  [1] Web Browser (noVNC - {} in the browser)',
     '  [1] Web Tarayıcısı (noVNC - Tüm Windows Sürümleri)': '  [1] Web Browser (noVNC - All Windows versions)',
     '  [2] Uzak Masaüstü (RDP - Windows 10/11 Tam Ekran & Sesli)': '  [2] Remote Desktop (RDP - Windows 10/11 full screen & sound)',
     '  [2] Yerel VNC İstemcisi (Port {} - Tam Ekran)': '  [2] Local VNC Client (Port {} - Full screen)',
     '  [3] Linux (23 Dağıtım: Ubuntu, Arch, Gentoo, NixOS, Debian, Fedora, Kali...)': '  [3] Linux (23 distributions: Ubuntu, Arch, Gentoo, NixOS, Debian, Fedora, Kali...)',
     "  [5] Özel ISO URL'si ile Kur": '  [5] Install from a Custom ISO URL',
-    "  [6] ZeroVM'i Tamamen Kaldır\n  [0] Çıkış": '  [6] Completely Uninstall ZeroVM\n  [0] Exit',
+    "  [9] ZeroVM'i Tamamen Kaldır": '  [9] Completely Uninstall ZeroVM',
+    '  [0] Çıkış': '  [0] Exit',
     ' -> HAZIR!': ' -> READY!',
     ' -> YANIT YOK!': ' -> NO RESPONSE!',
     ' Bulunamayanlar (harf rozeti kalır): {}': ' Not found (letter badge stays): {}',
@@ -825,6 +946,85 @@ EN = {
     '[!] zerovm_gui.py bulunamadı.': '[!] zerovm_gui.py not found.',
     '[i] Kayıtlı web token bulunamadı. Başlatmak için: zerovm --web --lan': '[i] No saved web token found. To start: zerovm --web --lan',
     'Web Arayüzü Adresi (URL)': 'Web Interface Address (URL)',
+    '[i] macOS HVF veya QEMU bulunamadı; Docker emülatör moduna düşülüyor.': '[i] macOS HVF or QEMU not found; falling back to Docker emulator mode.',
+    '[i] Kurulu disk yok; kurulum için Docker kullanılıyor.': '[i] No installed disk; using Docker for installation.',
+    '[i] noVNC/websockify yok; yerel VNC (Screen Sharing) kullanılacak.': '[i] noVNC/websockify missing; native VNC (Screen Sharing) will be used.',
+    '    Kurulum: brew install novnc websockify': '    Install: brew install novnc websockify',
+    '[!] QEMU VNC kapamadı. Son log satırları:': '[!] QEMU did not open VNC. Last log lines:',
+    '[i] macOS VM emülatör modunda çalışıyor (Docker /dev/kvm yok); bu host üzerinde beklenen yavaşlık.': '[i] The macOS VM runs in emulator mode (no /dev/kvm in Docker); slowness is expected on this host.',
+    '[i] Homebrew kurulamadı; doğrudan Docker.dmg ile devam ediliyor.': '[i] Homebrew could not be installed; continuing with Docker.dmg.',
+    '[i] Duraklatma/Devam Ettirme Termux QEMU için desteklenmiyor.': '[i] Pause/Resume is not supported for Termux QEMU.',
+    '[i] QEMU argümanları çıkarılamadı; Docker moduna düşülüyor.': '[i] Could not extract QEMU arguments; falling back to Docker mode.',
+    '\n[+] {} HVF ile başlatıldı (PID {}).': '\n[+] {} started with HVF (PID {}).',
+    '[*] Sistem servisi ve /usr/local/bin dosyaları için yönetici izni isteniyor...': '[*] Requesting administrator permission for the system service and /usr/local/bin files...',
+    '[i] Sistem genelindeki kurulum dosyalarını kaldırmak için: sudo rm -rf /usr/local/bin/zerovm /usr/local/bin/zerovm-web /etc/zerovm /etc/systemd/system/zerovm-web.service {}': '[i] To remove system-wide files: sudo rm -rf /usr/local/bin/zerovm /usr/local/bin/zerovm-web /etc/zerovm /etc/systemd/system/zerovm-web.service {}',
+    '{} ({})\nDurum: {}\nDonanım: {} GB RAM, {} CPU, {} GB disk\n{}: {}\nPortlar: web {}, RDP {}, VNC {}\nKullanılan alan: {} GB\nDizin: {}\n{}': '{} ({})\nStatus: {}\nHardware: {} GB RAM, {} CPU, {} GB disk\n{}: {}\nPorts: web {}, RDP {}, VNC {}\nSpace used: {} GB\nDirectory: {}\n{}',
+    '[!] Sanal makine hazır olamadı. Log: {}': '[!] The virtual machine did not become ready. Log: {}',
+    '  Web: {}': '  Web: {}',
+    '[!] {} bulunamadı. Termux için: pkg install qemu-system-x86-64-headless qemu-system-aarch64-headless qemu-utils': '[!] {} not found. On Termux: pkg install qemu-system-x86-64-headless qemu-system-aarch64-headless qemu-utils',
+    '[i] VNC adresi: 127.0.0.1:{}': '[i] VNC address: 127.0.0.1:{}',
+    '[!] QEMU başlatılamadı: {}': '[!] QEMU could not be started: {}',
+    '[!] .wslconfig güncellenemedi: {}': '[!] Could not update .wslconfig: {}',
+    '[!] Docker otomatik başlatma ayarlanamadı: {}': '[!] Could not set Docker autostart: {}',
+    '[!] Docker oturum açılışı ayarlanamadı: {}': '[!] Could not set Docker to start at login: {}',
+    '[i] KVM kapalı: sanal makineler emülatör modunda çalışır (yavaş). BIOS/UEFI VT-x/AMD-V, WSL2 nested virtualization ve Docker Desktop yeniden başlatma gerekebilir.': '[i] KVM is off: virtual machines run in emulator mode (slow). Check BIOS/UEFI VT-x/AMD-V, WSL2 nested virtualization and restart Docker Desktop.',
+    '  [i] Seçenekler için Enter = mevcut/varsayılan, "-" = otomatik': '  [i] Enter = current/default, "-" = auto',
+    '  [2] Windows (Windows 11/10/8.1/7/Vista/XP/Server + Windows 11/10 ARM64)': '  [2] Windows (Windows 11/10/8.1/7/Vista/XP/Server + Windows 11/10 ARM64)',
+    '  [6] iOS (vphone-windows / qemu-ios - Gerçek iOS VM)': '  [6] iOS (vphone-windows / qemu-ios - real iOS VM)',
+    "  [7] Özel ISO URL'si ile Kur": '  [7] Install from a Custom ISO URL',
+    '  [1] Türkçe\n  [2] English\n  [0] Geri / Back': '  [1] Türkçe\n  [2] English\n  [0] Geri / Back',
+    '[*] .wslconfig içine nestedVirtualization=true eklendi; WSL yeniden başlatılıyor...': '[*] Added nestedVirtualization=true to .wslconfig; restarting WSL...',
+    '[+] macOS Hypervisor.framework (HVF) AKTİF! kurulu sistemler için yerel QEMU yolunu kullanacak.': '[+] macOS Hypervisor.framework (HVF) ACTIVE! Installed systems will use native QEMU.',
+    '[i] Docker Desktop /dev/kvm sunmuyor; macOS kurulumu yavaş olabilir, sonraki başlatmalarda HVF kullanılır.': '[i] Docker Desktop has no /dev/kvm; macOS installation may be slow, later starts use HVF.',
+    'RAM (GB)': 'RAM (GB)',
+    '=== ZeroVM Karşılama ve İlk Kurulum ===': '=== ZeroVM Welcome & First-Time Setup ===',
+    '[1] Sistem Özellikleri': '[1] System Specifications',
+    '[2] Gerekli Programlar ve Bağımlılıklar': '[2] Required Programs & Dependencies',
+    '[3] Akıcı Çalışacak Sanal Makineler': '[3] Smoothly Supported Virtual Machines',
+    '[*] Termux için QEMU paketleri kuruluyor...': '[*] Installing QEMU packages for Termux...',
+    '[+] Termux KVM hızlandırması AKTİF!': '[+] Termux KVM acceleration ACTIVE!',
+    '[i] Termux TCG modunda çalışacak (root + /dev/kvm varsa hızlanır).': '[i] Termux will run in TCG mode (faster with root + /dev/kvm).',
+    '[*] Homebrew üzerinden QEMU / noVNC / websockify kuruluyor...': '[*] Installing QEMU / noVNC / websockify via Homebrew...',
+    '\nPlatform Seçiminiz (0-7): ': '\nPlatform choice (0-7): ',
+    '[4] Kurulum Konumu': '[4] Installation Directory',
+    '[+] Ortam hazır.': '[+] Environment ready.',
+    '\n[i] Henüz kurulu bir işletim sistemi yok.': '\n[i] No operating system is installed yet.',
+    'Ek QEMU Argümanları (yok: -)': 'Extra QEMU arguments (none: -)',
+    '  -> QEMU Donanım Türlerini Özelleştir (e/h) [Varsayılan: h]: ': '  -> Customize QEMU hardware types (y/n) [Default: n]: ',
+    'ZeroVM veri klasörü [Varsayılan: {}]: ': 'ZeroVM data folder [Default: {}]: ',
+    'Bilgisayar şimdi yeniden başlatılsın mı? (e/h): ': 'Restart the computer now? (y/n): ',
+    'Eksik (✗) bağımlılıklar kurulup devam edilsin mi? (E/h): ': 'Install missing (✗) dependencies and continue? (Y/n): ',
+    '    2. sudo etc-update': '    2. sudo etc-update',
+    '[+] Termux kurulumu tamamlandı.': '[+] Termux setup completed.',
+    "[!] Root/sudo yetkisi gerekli. Headless sunucuda 'sudo ./install.sh' veya 'sudo zerovm --setup' çalıştırın.": "[!] Root/sudo required. On a headless server run 'sudo ./install.sh' or 'sudo zerovm --setup'.",
+    '[i] {} klasöründeki diğer dosyalara dokunulmadı.': '[i] Other files in {} were left untouched.',
+    '[!] Silinemedi: {}': '[!] Could not delete: {}',
+    '[*] Siliniyor: {}': '[*] Deleting: {}',
+    '[i] {} içinde size ait dosyalar var; yalnızca ZeroVM sistemleri siliniyor.': '[i] {} contains your own files; only ZeroVM systems are being deleted.',
+    'Hedef klasör boş değil: {}': 'The target folder is not empty: {}',
+    '[!] LAN web ekranı parolasızdır; yalnızca güvendiğiniz ağda kullanın.': '[!] The LAN web screen has no password; use it only on a network you trust.',
+    '[!] websockify/noVNC yok: LAN erişimi açılamadı, VNC yalnızca localhost.': '[!] websockify/noVNC missing: no LAN access, VNC is localhost only.',
+    '\n[!] Beklenmeyen hata: {}': '\n[!] Unexpected error: {}',
+    '[!] UYARI: Panel ağa şifresiz HTTP ile açık. --ssl-cert / --ssl-key kullanın veya SSH tüneli açın.': '[!] WARNING: The dashboard is exposed over unencrypted HTTP. Use --ssl-cert / --ssl-key or an SSH tunnel.',
+    '[*] TTY modu: 32-bit ARM konsolu başlatılıyor (çıkmak için Ctrl+A ardından X)...': '[*] TTY mode: starting the 32-bit ARM console (Ctrl+A then X to quit)...',
+    '[*] GUI terminal bulunamadı; TTY konsolunda başlatılıyor (çıkmak için Ctrl+A ardından X)...': '[*] No GUI terminal found; starting in the TTY console (Ctrl+A then X to quit)...',
+    '[!] İşlem başarısız.': '[!] Operation failed.',
+    'AKTİF': 'ACTIVE',
+    'KAPALI': 'OFF',
+    'KVM (Root Hızlandırma)': 'KVM (root acceleration)',
+    'TCG (Çok Çekirdek)': 'TCG (multi-core)',
+    '[+] {} Termux QEMU ile başlatıldı ({}).': '[+] {} started with Termux QEMU ({}).',
+    'Silinsin mi? (e/h): ': 'Delete them? (y/n): ',
+    '[+] Silindi: {}': '[+] Deleted: {}',
+    '[*] Sistem gereksinimleri kontrol ediliyor (Docker, QEMU{})...': '[*] Checking system requirements (Docker, QEMU{})...',
+    '[i] Silinecek logo yok.': '[i] No logos to delete.',
+    '[+] Logolar silindi.': '[+] Logos deleted.',
+    '\n[i] Kurulu sistem yok.': '\n[i] No installed system.',
+    '[!] Hata: {}': '[!] Error: {}',
+    '[*] Logolar indiriliyor...': '[*] Downloading logos...',
+    '[+] {} logo indirildi.': '[+] {} logos downloaded.',
+    '[+] {} logo silindi.': '[+] {} logos deleted.',
+    'Yok.': 'Not found.',
 }
 
 
@@ -865,46 +1065,45 @@ def format_qemu_hw_summary(cfg, item=None):
 
 
 def build_wsl_qemu_hw_args(cfg, item, disk_wsl, iso_path, wsl_shared):
-    disk_type = cfg.get("disk_type") or item.get("disk_type") or "virtio"
-    vga = cfg.get("vga") or item.get("vga") or "vmware"
-    net_type = cfg.get("net_type") or "virtio"
-    boot_mode = cfg.get("boot_mode") or item.get("boot_mode") or ""
-    machine_type = cfg.get("machine_type") or "q35"
-    cpu_type = cfg.get("cpu_type") or "host"
-    usb_type = cfg.get("usb_type") or "qemu-xhci"
-    audio_type = cfg.get("audio_type") or ""
-    extra_args = (cfg.get("qemu_args") or "").strip()
+    """WSL'de root kabuğunda çalışacağı için her değer doğrulanır veya tırnaklanır."""
+    def hw(key, default):
+        return normalize_qemu_hw_value(key, cfg.get(key) or item.get(key) or default) or default
+
+    disk_type = hw("disk_type", "virtio")
+    vga = hw("vga", "vmware")
+    net_type = hw("net_type", "virtio")
+    boot_mode = hw("boot_mode", "")
+    machine_type = hw("machine_type", "q35")
+    cpu_type = hw("cpu_type", "host")
+    usb_type = hw("usb_type", "qemu-xhci")
+    audio_type = hw("audio_type", "")
+    extra_args = shlex.join(shlex.split(cfg.get("qemu_args") or ""))
+
+    def drive(options):
+        path = disk_wsl.replace(",", ",,")
+        return "-drive " + shlex.quote(f"file={path},{options},format=qcow2")
 
     if disk_type == "scsi":
-        drive_arg = (f"-device virtio-scsi-pci,id=scsi0 "
-                     f"-drive file='{disk_wsl}',if=none,id=hd0,format=qcow2 "
-                     f"-device scsi-hd,drive=hd0,bus=scsi0.0")
+        drive_arg = f"-device virtio-scsi-pci,id=scsi0 {drive('if=none,id=hd0')} -device scsi-hd,drive=hd0,bus=scsi0.0"
     elif disk_type == "sata":
-        drive_arg = (f"-device ahci,id=ahci0 "
-                     f"-drive file='{disk_wsl}',if=none,id=hd0,format=qcow2 "
-                     f"-device ide-hd,drive=hd0,bus=ahci0.0")
+        drive_arg = f"-device ahci,id=ahci0 {drive('if=none,id=hd0')} -device ide-hd,drive=hd0,bus=ahci0.0"
     elif disk_type == "nvme":
-        drive_arg = (f"-drive file='{disk_wsl}',if=none,id=hd0,format=qcow2 "
-                     f"-device nvme,serial=zerovm0,drive=hd0")
+        drive_arg = f"{drive('if=none,id=hd0')} -device nvme,serial=zerovm0,drive=hd0"
     elif disk_type == "usb":
-        drive_arg = (f"-drive file='{disk_wsl}',if=none,id=hd0,format=qcow2 "
-                     f"-device usb-storage,drive=hd0")
+        drive_arg = f"{drive('if=none,id=hd0')} -device usb-storage,drive=hd0"
     elif disk_type == "ide":
-        drive_arg = f"-drive file='{disk_wsl}',if=ide,format=qcow2"
+        drive_arg = drive("if=ide")
     else:
-        drive_arg = f"-drive file='{disk_wsl}',if=virtio,format=qcow2"
+        drive_arg = drive("if=virtio")
 
     nic_dev = "virtio-net-pci" if net_type == "virtio" else net_type
-    cdrom_arg = f"-cdrom '{_win_to_wsl_path(iso_path)}'" if iso_path else ""
-    shared_arg = (f"-fsdev local,id=fsdev0,path='{wsl_shared}',security_model=none "
-                  f"-device virtio-9p-pci,fsdev=fsdev0,mount_tag=shared") if cfg.get("shared", True) else ""
-    audio_arg = ""
-    if audio_type == "intel-hda":
-        audio_arg = "-device ich9-intel-hda -device hda-duplex"
-    elif audio_type == "ac97":
-        audio_arg = "-device AC97"
-    elif audio_type == "es1370":
-        audio_arg = "-device ES1370"
+    cdrom_arg = f"-cdrom {shlex.quote(_win_to_wsl_path(iso_path))}" if iso_path else ""
+    shared_arg = ""
+    if cfg.get("shared", True):
+        fsdev = f"local,id=fsdev0,path={wsl_shared.replace(',', ',,')},security_model=none"
+        shared_arg = f"-fsdev {shlex.quote(fsdev)} -device virtio-9p-pci,fsdev=fsdev0,mount_tag=shared"
+    audio_arg = {"intel-hda": "-device ich9-intel-hda -device hda-duplex",
+                 "ac97": "-device AC97", "es1370": "-device ES1370"}.get(audio_type, "")
     boot_arg = ""
     if boot_mode == "uefi":
         boot_arg = "$(test -f /usr/share/OVMF/OVMF_CODE.fd && echo '-bios /usr/share/OVMF/OVMF_CODE.fd')"
@@ -1237,7 +1436,23 @@ def migrate_old_layout():
     print(tr('[+] Taşıma tamamlandı.'))
 
 
+def update_registry(vm_id, path=None):
+    """path yoksa kaydı siler. Aynı anda çalışan işler birbirinin kaydını ezmez."""
+    with _REG_LOCK:
+        reg = load_registry()
+        if path:
+            reg[vm_id] = path
+        else:
+            reg.pop(vm_id, None)
+        save_registry(reg)
+
+
 def load_registry():
+    with _REG_LOCK:
+        return _load_registry()
+
+
+def _load_registry():
     migrate_old_layout()
     reg = read_registry_file(REGISTRY_FILE) if os.path.exists(REGISTRY_FILE) else {}
     before = dict(reg)
@@ -1291,18 +1506,30 @@ def is_vm_installed(item):
     return len(files) > 0
 
 
+def base_web_port():
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+            port = json.load(f).get("default_port")
+        if isinstance(port, int) and 1024 <= port <= 65530:
+            return port
+    except (OSError, ValueError, AttributeError):
+        pass
+    return DEFAULT_PORT
+
+
 def get_default_web_port(family):
+    base = base_web_port()
     if family == "macos":
-        return DEFAULT_PORT
+        return base
     elif family == "windows":
-        return DEFAULT_PORT + 1
+        return base + 1
     elif family == "linux":
-        return DEFAULT_PORT + 2
+        return base + 2
     elif family == "bsd":
-        return DEFAULT_PORT + 3
+        return base + 3
     elif family == "android":
-        return DEFAULT_PORT + 4
-    return DEFAULT_PORT + 5
+        return base + 4
+    return base + 5
 
 
 def load_vm_config(item, total_cpu, total_ram, custom_dir=None):
@@ -1362,9 +1589,7 @@ def save_vm_config(item, cfg):
     cfg_path = os.path.join(v_dir, "config.json")
     with open(cfg_path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=4)
-    reg = load_registry()
-    reg[vm_id] = v_dir
-    save_registry(reg)
+    update_registry(vm_id, v_dir)
 
 
 def scan_vms(total_cpu, total_ram):
@@ -1595,8 +1820,8 @@ def open_lan_firewall_ports(vm_id, ports):
             print(tr('[i] Güvenlik duvarı portları açılamadı (yönetici izni gerekebilir): {}').format(port_csv))
     elif sys.platform.startswith("linux"):
         if shutil.which("ufw"):
-            st = subprocess.run(["ufw", "status"], capture_output=True, text=True, timeout=5)
-            if st.returncode == 0 and "active" in (st.stdout or "").lower():
+            st = subprocess.run(["ufw", "status"], capture_output=True, text=True, timeout=5, env=dict(os.environ, LC_ALL="C"))
+            if st.returncode == 0 and "status: active" in (st.stdout or "").lower():
                 if all(_run_linux_fw_cmd(["ufw", "allow", f"{p}/tcp"]) for p in clean_ports):
                     print(tr('[+] Güvenlik duvarı portları açıldı (Yerel Ağ): {}').format(port_csv))
                 else:
@@ -1646,6 +1871,11 @@ def free_port(start, taken):
         if port not in taken and port_is_free(port):
             return port
     raise RuntimeError(tr('{} ve sonrasında boş port bulunamadı.').format(start))
+
+
+def local_port_start(key, port):
+    """Yerel QEMU'da VNC ekran numarası port-5900 olduğundan VNC portu 5900'den küçük olamaz."""
+    return max(int(port), 5900) if key == "vnc_port" else int(port)
 
 
 def assign_free_ports(cfg, installed):
@@ -1917,7 +2147,7 @@ def launch_arm32_vm(item, cfg):
     if os.name == "nt":
         subprocess.Popen(cmd, creationflags=subprocess.CREATE_NEW_CONSOLE)
     elif is_headless():
-        print("[*] TTY modu: 32-bit ARM konsolu başlatılıyor (çıkmak için Ctrl+A ardından X)...")
+        print(tr('[*] TTY modu: 32-bit ARM konsolu başlatılıyor (çıkmak için Ctrl+A ardından X)...'))
         subprocess.run(cmd, check=False)
         return
     else:
@@ -1927,7 +2157,7 @@ def launch_arm32_vm(item, cfg):
                 subprocess.Popen([term, flag] + cmd)
                 break
         else:
-            print("[*] GUI terminal bulunamadı; TTY konsolunda başlatılıyor (çıkmak için Ctrl+A ardından X)...")
+            print(tr('[*] GUI terminal bulunamadı; TTY konsolunda başlatılıyor (çıkmak için Ctrl+A ardından X)...'))
             subprocess.run(cmd, check=False)
             return
     print(tr('[+] 32-bit ARM sistemi ayrı bir terminal penceresinde başlatıldı.'))
@@ -2059,6 +2289,7 @@ def _verify_downloaded_file(part, dest, expected_total=0, check_html=False):
 
 
 def _download_with_curl(url, dest, progress=False, headers=None, check_html=False, label=""):
+    bar = progress_state()
     curl = shutil.which("curl")
     if not curl:
         return False
@@ -2070,12 +2301,12 @@ def _download_with_curl(url, dest, progress=False, headers=None, check_html=Fals
     stop_evt = threading.Event()
     if progress:
         done_mb = (os.path.getsize(part) // (1024 * 1024)) if os.path.isfile(part) else 0
-        PROGRESS.update({"active": True, "label": label or os.path.basename(dest), "pct": 0, "done_mb": done_mb, "total_mb": 0})
+        bar.update({"active": True, "label": label or os.path.basename(dest), "pct": 0, "done_mb": done_mb, "total_mb": 0})
         def _poll():
             while not stop_evt.wait(0.5):
                 try:
                     mb = os.path.getsize(part) // (1024 * 1024)
-                    PROGRESS.update({"active": True, "done_mb": mb})
+                    bar.update({"active": True, "done_mb": mb})
                 except OSError:
                     pass
         threading.Thread(target=_poll, daemon=True).start()
@@ -2084,7 +2315,7 @@ def _download_with_curl(url, dest, progress=False, headers=None, check_html=Fals
     finally:
         stop_evt.set()
         if progress:
-            PROGRESS["active"] = False
+            bar["active"] = False
     if rc != 0 or not os.path.isfile(part):
         return False
     _verify_downloaded_file(part, dest, expected_total=0, check_html=check_html)
@@ -2093,6 +2324,7 @@ def _download_with_curl(url, dest, progress=False, headers=None, check_html=Fals
 
 
 def _download_file(url, dest, progress=False, headers=None, check_html=False, label="", timeout=120, retries=3):
+    bar = progress_state()
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     part = dest + ".part"
     last_err = None
@@ -2150,7 +2382,7 @@ def _download_file(url, dest, progress=False, headers=None, check_html=False, la
                     else:
                         total = expected_total
                         next_log = ((done // (25 * 1024 * 1024)) + 1) * 25 * 1024 * 1024
-                        PROGRESS.update({"active": True, "label": label or os.path.basename(dest),
+                        bar.update({"active": True, "label": label or os.path.basename(dest),
                                          "pct": min(99, int(done * 100 / total)) if total > 0 else 0,
                                          "done_mb": done // (1024 * 1024), "total_mb": total // (1024 * 1024)})
                         while True:
@@ -2162,7 +2394,7 @@ def _download_file(url, dest, progress=False, headers=None, check_html=False, la
                             done_mb = done // (1024 * 1024)
                             total_mb = total // (1024 * 1024)
                             pct = min(99, int(done * 100 / total)) if total > 0 else 0
-                            PROGRESS.update({"active": True, "pct": pct, "done_mb": done_mb, "total_mb": total_mb})
+                            bar.update({"active": True, "pct": pct, "done_mb": done_mb, "total_mb": total_mb})
                             if done >= next_log:
                                 if total > 0:
                                     print(f"[*] [{_fmt_bar(pct)}] {pct:3d}% ({done_mb} / {total_mb} MB)")
@@ -2171,7 +2403,7 @@ def _download_file(url, dest, progress=False, headers=None, check_html=False, la
                                 next_log += 25 * 1024 * 1024
                         done_mb = done // (1024 * 1024)
                         total_mb = total // (1024 * 1024) if total > 0 else done_mb
-                        PROGRESS.update({"active": True, "pct": 100, "done_mb": done_mb, "total_mb": total_mb})
+                        bar.update({"active": True, "pct": 100, "done_mb": done_mb, "total_mb": total_mb})
                         print(f"[*] [{_fmt_bar(100)}] 100% ({done_mb} / {total_mb} MB)")
             _verify_downloaded_file(part, dest, expected_total=expected_total, check_html=check_html)
             os.replace(part, dest)
@@ -2185,7 +2417,7 @@ def _download_file(url, dest, progress=False, headers=None, check_html=False, la
                 continue
             raise last_err
         finally:
-            PROGRESS["active"] = False
+            bar["active"] = False
 
 
 def find_vphone_cmd():
@@ -2264,6 +2496,7 @@ def container_state(docker, name):
     return res.stdout.strip() if res.returncode == 0 else ""
 
 
+@logged("power", 1)
 def power_action(docker, vm, action):
     """action: stop, kill, pause, unpause"""
     messages = {"stop": tr('güvenli şekilde kapatılıyor (2 dakikaya kadar sürebilir)'), "kill": tr('zorla kapatılıyor'),
@@ -2285,7 +2518,7 @@ def power_action(docker, vm, action):
     if native_backend(vm, docker) == "native":
         print(f"[*] {vm['name']} {messages[action]}...")
         ok = native_power_action(vm, action)
-        print("[+] Tamam." if ok else "[!] İşlem başarısız.")
+        print(tr('[+] Tamam.') if ok else tr('[!] İşlem başarısız.'))
         return ok
     if is_wsl_qemu_vm(vm):
         if action in ("pause", "unpause"):
@@ -2310,7 +2543,7 @@ def power_action(docker, vm, action):
                         os.remove(pf)
                     except OSError:
                         pass
-        print("[+] Tamam.")
+        print(tr('[+] Tamam.'))
         return True
     if is_ios_vm(vm):
         if action in ("pause", "unpause"):
@@ -2337,14 +2570,13 @@ def power_action(docker, vm, action):
                     args.insert(1, "/F")
                 subprocess.run(args, capture_output=True, text=True)
             else:
-                import signal
                 os.kill(pid, signal.SIGKILL if action == "kill" else signal.SIGTERM)
         if os.path.isfile(pid_file):
             try:
                 os.remove(pid_file)
             except OSError:
                 pass
-        print("[+] Tamam.")
+        print(tr('[+] Tamam.'))
         return True
     if is_android_host():
         if action in ("pause", "unpause"):
@@ -2363,10 +2595,11 @@ def power_action(docker, vm, action):
         return True
     print(f"[*] {vm['name']} {messages[action]}...")
     res = subprocess.run(docker + [action, get_container_name(vm)], capture_output=True, text=True)
-    print("[+] Tamam." if res.returncode == 0 else f"[!] {res.stderr.strip()}")
+    print(tr('[+] Tamam.') if res.returncode == 0 else f"[!] {res.stderr.strip()}")
     return res.returncode == 0
 
 
+@logged("restart", 2)
 def restart_vm(docker, kvm, vm):
     """Kapatıp yeniden oluşturur; değişen ayarlar da uygulanır."""
     if native_backend(vm, docker) == "native":
@@ -2448,6 +2681,19 @@ def open_folder(path):
         print(tr('[!] Klasör açılamadı: {}').format(e))
 
 
+BACKUP_LOCK = ".backup.lock"
+
+
+def backup_running(item):
+    folder = item.get("path") or get_vm_storage_dir(item) or ""
+    try:
+        with open(os.path.join(folder, BACKUP_LOCK), "r", encoding="utf-8") as f:
+            return _pid_alive(int(f.read()))
+    except (OSError, ValueError):
+        return False
+
+
+@logged("backup", 1)
 def backup_vm(docker, vm, dest):
     if disk_in_container(vm):
         return False
@@ -2460,18 +2706,26 @@ def backup_vm(docker, vm, dest):
         return False
     print(tr('[*] Yedek alınıyor ({} GB, zaman alabilir): {}').format(vm['size_gb'], dest))
     part = dest + ".part"
+    lock = os.path.join(src, BACKUP_LOCK)
     try:
+        with open(lock, "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
         with tarfile.open(part, "w") as tar:
-            tar.add(src, arcname=get_vm_id(vm))
+            tar.add(src, arcname=get_vm_id(vm),
+                    filter=lambda m: None if os.path.basename(m.name) == BACKUP_LOCK else m)
         os.replace(part, dest)
     finally:
+        if os.path.exists(lock):
+            os.remove(lock)
         if os.path.exists(part):
             os.remove(part)
     print(tr('[+] Yedek hazır.'))
     return True
 
 
-def restore_vm(archive):
+@logged("restore", 0)
+def restore_vm(archive, user=None):
+    user = user or actor() or _account_settings().get("owners", {}).get("backup:" + os.path.basename(archive)) or admin_user()
     os.makedirs(DEFAULT_STORAGE_ROOT, exist_ok=True)
     with tarfile.open(archive) as tar:
         members = tar.getmembers()
@@ -2482,6 +2736,13 @@ def restore_vm(archive):
         if not safe:
             print(tr('[!] Bu dosya geçerli bir ZeroVM yedeği değil.'))
             return False
+        source_id = vm_id
+        if not id_free(vm_id, user):
+            n = 1
+            vm_id = f"{source_id}_u_{user}"
+            while not id_free(vm_id, user) or os.path.exists(os.path.join(DEFAULT_STORAGE_ROOT, vm_id)):
+                n += 1
+                vm_id = f"{source_id}_u_{user}{n}"
         target = os.path.join(DEFAULT_STORAGE_ROOT, vm_id)
         reg = load_registry()
         if os.path.exists(target) or os.path.exists(reg.get(vm_id, target)):
@@ -2493,7 +2754,7 @@ def restore_vm(archive):
                 tar.extractall(tmp, filter="data")
             else:
                 tar.extractall(tmp)
-            extracted = os.path.join(tmp, vm_id)
+            extracted = os.path.join(tmp, source_id)
             cfg_path = os.path.join(extracted, "config.json")
             try:
                 with open(cfg_path, "r", encoding="utf-8") as f:
@@ -2504,12 +2765,15 @@ def restore_vm(archive):
                 print(tr('[!] Yedekteki ayar dosyası kullanılamıyor: {}').format(e))
                 return False
             cfg["storage_dir"] = target
+            if vm_id != source_id:
+                assign_free_ports(cfg, get_installed_vms(*get_host_specs()))
             with open(cfg_path, "w", encoding="utf-8") as f:
                 json.dump(cfg, f, indent=4)
             os.rename(extracted, target)
-    reg[vm_id] = target
-    save_registry(reg)
+    update_registry(vm_id, target)
+    set_owner(vm_id, user)
     print(tr('[+] Geri yüklendi: {}').format(cfg.get('name', vm_id)))
+    return True
     return True
 
 
@@ -2552,9 +2816,16 @@ def show_logs(docker, vm):
 
 def show_stats(docker):
     lines = [line for line in (native_stats_line(vm) for vm in get_installed_vms(*get_host_specs())) if line]
-    res = subprocess.run(docker + ["stats", "--no-stream", "--format",
-                                   "{{.Name}} | CPU {{.CPUPerc}} | RAM {{.MemUsage}}"], capture_output=True, text=True)
-    lines += [line for line in res.stdout.splitlines() if line.startswith("zerovm-")]
+    try:
+        res = subprocess.run(docker + ["stats", "--no-stream", "--format",
+                                       "{{.Name}} | CPU {{.CPUPerc}} | RAM {{.MemUsage}}"], capture_output=True, text=True)
+        lines += [line for line in res.stdout.splitlines() if line.startswith("zerovm-")]
+    except OSError:
+        pass
+    if CURRENT_USER:  # terminal: yalnızca kendi sistemleri
+        own = {get_vm_id(v): v["name"] for v in my_vms(get_installed_vms(*get_host_specs()), CURRENT_USER)}
+        lines = [line for line in lines if any(
+            line.startswith((f"zerovm-{i} |", f"{n} |", f"{i} |")) for i, n in own.items())]
     print("\n".join(lines) or tr('[i] Çalışan ZeroVM sistemi yok.'))
 
 
@@ -2676,14 +2947,15 @@ def disk_in_container(vm):
     return True
 
 
+@logged("snap_take", 1)
 def take_snapshot(docker, vm, name):
     name = clean_name(name)
     dest = os.path.join(SNAPSHOT_ROOT, get_vm_id(vm), name)
     if disk_in_container(vm) or not name or not is_off(docker, vm):
-        return
+        return False
     if os.path.exists(dest):
         print(tr('[!] Bu adda bir anlık görüntü var.'))
-        return
+        return False
     print(tr('[*] Anlık görüntü alınıyor ({} GB)...').format(vm['size_gb']))
     try:
         shutil.copytree(vm["path"], dest + ".tmp")
@@ -2691,11 +2963,13 @@ def take_snapshot(docker, vm, name):
     finally:
         shutil.rmtree(dest + ".tmp", ignore_errors=True)
     print(tr('[+] Alındı: {}').format(name))
+    return True
 
 
+@logged("snap_restore", 1)
 def restore_snapshot(docker, vm, name):
     if disk_in_container(vm) or name not in list_snapshots(vm) or not is_off(docker, vm):
-        return
+        return False
     path, src = vm["path"], os.path.join(SNAPSHOT_ROOT, get_vm_id(vm), name)
     new, old = path + ".yeni", path + ".eski"
     print(tr("[*] '{}' durumuna dönülüyor...").format(name))
@@ -2707,20 +2981,26 @@ def restore_snapshot(docker, vm, name):
         shutil.rmtree(new, ignore_errors=True)
     shutil.rmtree(old, ignore_errors=True)
     print(tr('[+] Geri dönüldü.'))
+    return True
 
 
+@logged("snap_delete", 0)
 def delete_snapshot(vm, name):
     if name in list_snapshots(vm):
         shutil.rmtree(os.path.join(SNAPSHOT_ROOT, get_vm_id(vm), name))
         print(tr('[+] Anlık görüntü silindi: {}').format(name))
+        return True
+    return False
 
 
+@logged("clone", 1)
 def clone_vm(docker, vm, label):
     label = label.strip()
     if disk_in_container(vm) or not label or not is_off(docker, vm):
-        return
+        return False
     n = 1
-    while os.path.exists(os.path.join(DEFAULT_STORAGE_ROOT, f"{get_vm_id(vm)}_klon{n}")):
+    while os.path.exists(os.path.join(DEFAULT_STORAGE_ROOT, f"{get_vm_id(vm)}_klon{n}")) \
+            or not id_free(f"{get_vm_id(vm)}_klon{n}", owner_of(get_vm_id(vm))):
         n += 1
     new_id = f"{get_vm_id(vm)}_klon{n}"
     target = os.path.join(DEFAULT_STORAGE_ROOT, new_id)
@@ -2738,10 +3018,10 @@ def clone_vm(docker, vm, label):
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
         raise
-    reg = load_registry()
-    reg[new_id] = target
-    save_registry(reg)
+    update_registry(new_id, target)
+    set_owner(new_id, owner_of(get_vm_id(vm)))
     print(tr('[+] Klon hazır: {}').format(label))
+    return True
 
 
 def parse_ports(text):
@@ -2755,10 +3035,14 @@ def parse_ports(text):
     return pairs
 
 
+@logged("settings", 0)
 def update_settings(vm, changes):
     """Kurulu sistemin ayarlarını doğrulayıp kaydeder."""
     total_cpu, total_ram = get_host_specs()
-    cfg = dict(vm["config"], **changes)
+    # yalnızca ayar penceresindeki alanlar değişebilir; storage_dir, image vb. dışarıdan yazılamaz
+    allowed = {"label", "notes", "ram_gb", "cpu_cores", "disk_gb", "web_port", "rdp_port", "vnc_port",
+               "extra_ports", "shared", "lan_access", "qemu_args", *(key for key, _, _ in QEMU_HW_FIELDS)}
+    cfg = dict(vm["config"], **{k: v for k, v in changes.items() if k in allowed})
     # Varsayılanlar küçük bilgisayarlarda sınırı aşabilir; mevcut değer her zaman geçerlidir.
     total_ram = max(total_ram, int(vm["config"]["ram_gb"]))
     total_cpu = max(total_cpu, int(vm["config"]["cpu_cores"]))
@@ -2768,7 +3052,21 @@ def update_settings(vm, changes):
         raise ValueError(tr('Disk yalnızca büyütülebilir (en fazla 2048 GB).'))
     if not all(1024 <= int(cfg[k]) <= 65535 for k in ("web_port", "rdp_port", "vnc_port")):
         raise ValueError(tr('Portlar 1024-65535 arasında olmalı.'))
-    parse_ports(cfg.get("extra_ports", ""))
+    extra = parse_ports(cfg.get("extra_ports", ""))
+    keys = ("web_port", "rdp_port", "vnc_port")
+    taken = set()
+    for other in get_installed_vms(*get_host_specs()):
+        if get_vm_id(other) != get_vm_id(vm):
+            taken.update(int(other["config"][k]) for k in keys if other["config"].get(k))
+            taken.update(host for host, _ in parse_ports(other["config"].get("extra_ports", "")))
+    old_extra = {host for host, _ in parse_ports(vm["config"].get("extra_ports", ""))}
+    # yalnızca yeni seçilen portlar denetlenir: eski bir çakışma diğer ayarları kilitlemesin
+    wanted = [int(cfg[k]) for k in keys if int(cfg[k]) != int(vm["config"].get(k) or 0)]
+    wanted += [host for host, _ in extra if host not in old_extra]
+    for port in wanted:
+        if port in taken:
+            raise ValueError(f"Port {port} is used by another system." if get_lang() == "en"
+                             else f"{port} portu başka bir sistemde kullanılıyor.")
     for key in ("ram_gb", "cpu_cores", "disk_gb", "web_port", "rdp_port", "vnc_port"):
         cfg[key] = int(cfg[key])
     for key, _, _ in QEMU_HW_FIELDS:
@@ -2779,6 +3077,7 @@ def update_settings(vm, changes):
     vm["name"] = cfg.get("label") or vm["name"]
     vm["config"] = cfg
     save_vm_config(vm, cfg)
+    return True
 
 
 def launch_ios_vm(item, cfg, safe_mode=False):
@@ -2854,10 +3153,10 @@ def launch_ios_vm(item, cfg, safe_mode=False):
     print(tr('[+] {} yerel pencerede başlatıldı (PID: {}).').format(item['name'], proc.pid))
 
 
-def is_valid_iso(path):
+def is_valid_iso(path, min_size=0x9006):
     """Dosyanın geçerli (HTML sayfası olmayan) bir ISO9660 kalıbı olup olmadığını kontrol eder."""
     try:
-        if not os.path.isfile(path) or os.path.getsize(path) < 50 * 1024 * 1024:
+        if not os.path.isfile(path) or os.path.getsize(path) < min_size:
             return False
         with open(path, "rb") as f:
             for offset in (0x8001, 0x8801, 0x9001):
@@ -2887,13 +3186,14 @@ def ensure_android_iso(item, storage_dir):
     for name in sorted(os.listdir(storage_dir)):
         if name.lower().endswith(".iso"):
             candidate = os.path.join(storage_dir, name)
-            if is_valid_iso(candidate):
+            if is_valid_iso(candidate, min_size=50 * 1024 * 1024):
                 return candidate
 
     if has_installed_disk(storage_dir):
         return None
 
-    for name in os.listdir(storage_dir):
+    own_dir = os.path.basename(os.path.normpath(storage_dir)) == get_vm_id(item)
+    for name in os.listdir(storage_dir) if own_dir else []:
         if name == "config.json":
             continue
         path = os.path.join(storage_dir, name)
@@ -2944,10 +3244,8 @@ def launch_wsl_qemu_vm(item, cfg, conn_choice="1"):
     taken = set()
     cfg.setdefault("vnc_port", DEFAULT_VNC_PORT + 1)
     for key in ("web_port", "vnc_port"):
-        port = free_port(cfg[key], taken)
-        if port != cfg[key]:
-            cfg[key] = port
-        taken.add(port)
+        cfg[key] = free_port(local_port_start(key, cfg[key]), taken)
+        taken.add(cfg[key])
     save_vm_config(item, cfg)
 
     iso_path = ensure_android_iso(item, storage_dir) if item["family"] == "android" else None
@@ -2964,7 +3262,7 @@ def launch_wsl_qemu_vm(item, cfg, conn_choice="1"):
     print(tr('  Dizin             : {}').format(storage_dir))
     print(tr('  Donanım           : {} GB RAM | {} CPU | {} GB Disk').format(cfg['ram_gb'], cfg['cpu_cores'], cfg['disk_gb']))
     print(tr('  Erişim            : Web http://127.0.0.1:{} | VNC 127.0.0.1:{}').format(cfg['web_port'], cfg['vnc_port']))
-    print(tr('  KVM Hızı          : {}').format(f"AKTİF (WSL2 {distro})"))
+    print(tr('  KVM Hızı          : {}').format(f"{tr('AKTİF')} (WSL2 {distro})"))
     hint = tr(item.get("hint") or cfg.get("hint", ""))
     if hint:
         print(tr('  Giriş İpucu       : {}').format(hint))
@@ -2980,25 +3278,26 @@ def launch_wsl_qemu_vm(item, cfg, conn_choice="1"):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
     lan = bool(cfg.get("lan_access"))
-    bind_host = "0.0.0.0" if lan else "127.0.0.1"
     ws_bind = f"0.0.0.0:{int(cfg['web_port'])}" if lan else f"127.0.0.1:{int(cfg['web_port'])}"
     if lan:
-        open_lan_firewall_ports(get_vm_id(item), [cfg["web_port"], cfg["vnc_port"]] + [hp for hp, _ in parse_ports(cfg.get("extra_ports", ""))])
+        open_lan_firewall_ports(get_vm_id(item), [cfg["web_port"]] + [hp for hp, _ in parse_ports(cfg.get("extra_ports", ""))])
         print(tr('  Ağ Erişimi        : Yerel Ağ (0.0.0.0) -> http://{}:{}').format(get_lan_ip(), cfg['web_port']))
+        print(tr('[!] LAN web ekranı parolasızdır; yalnızca güvendiğiniz ağda kullanın.'))
     else:
         close_lan_firewall_ports(get_vm_id(item))
         print(tr('  Ağ Erişimi        : Yalnızca Localhost (127.0.0.1)'))
     vnc_disp = max(0, int(cfg["vnc_port"]) - 5900)
     hw_args = build_wsl_qemu_hw_args(cfg, item, disk_wsl, iso_path, wsl_shared)
+    q = {n: shlex.quote(f"{wsl_dir}/{n}") for n in ("wsl.pid", "ws.pid", "qemu.pid", "ws.log", "qemu.log")}
     qemu_cmd = (
-        f"echo $$ > '{wsl_dir}/wsl.pid'; "
+        f"echo $$ > {q['wsl.pid']}; "
         f"websockify --web=/usr/share/novnc {ws_bind} 127.0.0.1:{int(cfg['vnc_port'])} "
-        f">'{wsl_dir}/ws.log' 2>&1 & "
-        f"WS_PID=$!; echo $WS_PID > '{wsl_dir}/ws.pid'; "
-        f"trap 'kill $WS_PID 2>/dev/null; rm -f \"{wsl_dir}/qemu.pid\" \"{wsl_dir}/ws.pid\" \"{wsl_dir}/wsl.pid\"' EXIT; "
+        f">{q['ws.log']} 2>&1 & "
+        f"WS_PID=$!; echo $WS_PID > {q['ws.pid']}; "
+        f"cleanup() {{ kill $WS_PID 2>/dev/null; rm -f {q['qemu.pid']} {q['ws.pid']} {q['wsl.pid']}; }}; trap cleanup EXIT; "
         f"qemu-system-x86_64 -enable-kvm {hw_args} "
-        f"-vnc {bind_host}:{vnc_disp} "
-        f"-pidfile '{wsl_dir}/qemu.pid' >'{wsl_dir}/qemu.log' 2>&1"
+        f"-vnc 127.0.0.1:{vnc_disp} "
+        f"-pidfile {q['qemu.pid']} >{q['qemu.log']} 2>&1"
     )
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW") else 0
     proc = subprocess.Popen(
@@ -3413,7 +3712,7 @@ def launch_native_vm(item, cfg, conn_choice="1"):
 
     taken = set()
     for key in ("web_port", "vnc_port"):
-        port = free_port(cfg[key], taken)
+        port = free_port(local_port_start(key, cfg[key]), taken)
         if port != cfg[key]:
             print(tr('[i] {} portu kullanılamıyor, {} kullanılacak.').format(cfg[key], port))
             cfg[key] = port
@@ -3708,7 +4007,7 @@ def launch_termux_qemu_vm(item, cfg, conn_choice="1"):
     taken = set()
     cfg.setdefault("vnc_port", DEFAULT_VNC_PORT + 1)
     for key in ("web_port", "vnc_port"):
-        port = free_port(cfg[key], taken)
+        port = free_port(local_port_start(key, cfg[key]), taken)
         cfg[key] = port
         taken.add(port)
     save_vm_config(item, cfg)
@@ -3740,14 +4039,14 @@ def launch_termux_qemu_vm(item, cfg, conn_choice="1"):
         "-smp", str(threads), "-m", f"{int(cfg.get('ram_gb', 2))}G",
         "-drive", f"file={disk_path},if=virtio,format=qcow2",
         "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
-        "-vnc", f"{bind_host}:{vnc_disp}",
+        "-vnc", f"127.0.0.1:{vnc_disp}",
         "-pidfile", os.path.join(storage_dir, NATIVE_QEMU_PID),
     ]
     if iso_path and os.path.isfile(iso_path):
         cmd.extend(["-cdrom", iso_path, "-boot", "d"])
     extra_args = (cfg.get("qemu_args") or "").strip()
     if extra_args:
-        cmd.extend(extra_args.split())
+        cmd.extend(shlex.split(extra_args))
 
     _native_clear_pids({"path": storage_dir})
     ws = native_websockify_path()
@@ -3765,11 +4064,14 @@ def launch_termux_qemu_vm(item, cfg, conn_choice="1"):
 
     log = open(os.path.join(storage_dir, NATIVE_LOG), "wb")
     if use_kvm and not os.access("/dev/kvm", os.R_OK | os.W_OK) and has_android_root():
-        cmd = ["su", "-c", " ".join(f"'{a}'" for a in cmd)]
+        cmd = ["su", "-c", shlex.join(cmd)]
     subprocess.Popen(cmd, stdout=log, stderr=log, start_new_session=True)
-    speed_note = "KVM (Root Hızlandırma)" if use_kvm else "TCG (Çok Çekirdek)"
-    print(f"[+] {item['name']} Termux QEMU ile başlatıldı ({speed_note}).")
-    print(f"    VNC: {get_lan_ip() if lan else '127.0.0.1'}:{cfg['vnc_port']}")
+    speed_note = tr('KVM (Root Hızlandırma)') if use_kvm else tr('TCG (Çok Çekirdek)')
+    print(tr('[+] {} Termux QEMU ile başlatıldı ({}).').format(item['name'], speed_note))
+    print(f"    VNC: 127.0.0.1:{cfg['vnc_port']}")
+    if lan:
+        print(tr('[!] LAN web ekranı parolasızdır; yalnızca güvendiğiniz ağda kullanın.') if ws and novnc
+              else tr('[!] websockify/noVNC yok: LAN erişimi açılamadı, VNC yalnızca localhost.'))
     if ws and novnc:
         url = f"http://127.0.0.1:{cfg['web_port']}/vnc.html?autoconnect=1&resize=scale"
         lan_u = f"http://{get_lan_ip()}:{cfg['web_port']}/vnc.html?autoconnect=1&resize=scale" if lan else None
@@ -3777,7 +4079,11 @@ def launch_termux_qemu_vm(item, cfg, conn_choice="1"):
     return True
 
 
+@logged("start", 1)
 def launch_container(kvm_enabled, item, cfg, conn_choice="1", capture_errors=False):
+    if backup_running(item):
+        print("[!] A backup of this system is in progress." if get_lang() == "en" else "[!] Bu sistemin yedeği alınıyor.")
+        return False
     if item.get("engine") == "docker-osx":
         launch_docker_osx(kvm_enabled, item, cfg, conn_choice)
         return
@@ -3862,7 +4168,7 @@ def launch_container(kvm_enabled, item, cfg, conn_choice="1", capture_errors=Fal
         print(tr('  Ağ Erişimi        : Yerel Ağ (0.0.0.0) -> http://{}:{}').format(get_lan_ip(), cfg['web_port']))
     else:
         print(tr('  Ağ Erişimi        : Yalnızca Localhost (127.0.0.1)'))
-    print(tr('  KVM Hızı          : {}').format('AKTİF' if use_kvm else 'KAPALI'))
+    print(tr('  KVM Hızı          : {}').format(tr('AKTİF') if use_kvm else tr('KAPALI')))
     if not arch_native(vm_arch, host_arch):
         print(tr('[!] UYARI: Çapraz mimari emülasyonu ({} -> {}) KVM olmadan TCG ile çalışır ve belirgin şekilde YAVAŞ olacaktır.').format(host_arch, vm_arch))
     if item.get("image") == "dockurr/windows-arm:latest" and host_arch != "arm64":
@@ -3946,7 +4252,8 @@ def launch_container(kvm_enabled, item, cfg, conn_choice="1", capture_errors=Fal
             if res.returncode != 0 and use_kvm and "/dev/kvm" in (res.stderr or ""):
                 print(tr('[i] /dev/kvm Docker içinde erişilemiyor, KVM=N ile yeniden deneniyor...'))
                 subprocess.run(docker + ["rm", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                run_cmd = [x for i, x in enumerate(run_cmd) if not (x == "--device" or (i > 0 and run_cmd[i - 1] == "--device" and x == "/dev/kvm"))]
+                i = run_cmd.index("/dev/kvm")
+                del run_cmd[i - 1:i + 1]
                 run_cmd.insert(-1, "-e")
                 run_cmd.insert(-1, "KVM=N")
                 res = subprocess.run(run_cmd, stderr=subprocess.PIPE, text=True)
@@ -3985,7 +4292,7 @@ def launch_container(kvm_enabled, item, cfg, conn_choice="1", capture_errors=Fal
                 host_ip = get_lan_ip() if lan else "127.0.0.1"
                 print(f"    VNC: {host_ip}:{vnc_port}")
             if not lan:
-                print(f"    SSH Tüneli / Tunnel: ssh -L {cfg['web_port']}:127.0.0.1:{cfg['web_port']} <user>@<server>")
+                print(f"    SSH Tunnel: ssh -L {cfg['web_port']}:127.0.0.1:{cfg['web_port']} <user>@<server>")
         else:
             print(tr('\n[+] Başarılı! {} tarayıcınızda açılıyor: {}').format(item['name'], url))
             if item["family"] != "windows":
@@ -4051,33 +4358,63 @@ def docker_usable(docker):
         return False
 
 
+def owns_vm_dir(vm):
+    """Klasör yalnızca bu sisteme mi ait (adı sistem kimliği mi)?"""
+    path = vm.get("path") or vm.get("config", {}).get("storage_dir", "")
+    return bool(path) and os.path.basename(os.path.normpath(path)) == get_vm_id(vm)
+
+
+# ZeroVM'in ve kullandığı konteynerlerin sistem klasörüne yazdığı dosyalar.
+_VM_FILE_RE = re.compile(
+    r"(config\.json|\.container_fp|\.docker_osx|(data|disk)\d*\.(img|qcow2)|boot\.(iso|img|qcow2)|"
+    r"(custom|android)\.iso|(android|boot)\.iso\.part|efivars\.fd|vmlinuz-lts|initramfs-lts|"
+    r"(qemu|ws|wsl|vm)\.pid|\.backup\.lock|(qemu|ws)\.log|qemu\.err\.log|serial\.log|qmp\.sock|native\.args\.json|"
+    r"Disk\.img|[a-z]+\.(rom|vars|ver|mode|mac|base|type))")
+
+
+def remove_vm_files(vm, docker=None):
+    """Sisteme ait klasörü siler. Klasör kullanıcıya aitse yalnızca ZeroVM dosyaları silinir."""
+    path = vm["path"]
+    if owns_vm_dir(vm):
+        return remove_tree(path, docker)
+    if not os.path.isdir(path):
+        return True
+    ok = True
+    for name in os.listdir(path):
+        full = os.path.join(path, name)
+        if _VM_FILE_RE.fullmatch(name) and os.path.isfile(full):
+            ok = remove_tree(full) and ok
+    try:
+        os.rmdir(path)
+    except OSError:
+        print(tr('[i] {} klasöründeki diğer dosyalara dokunulmadı.').format(path))
+    return ok
+
+
+@logged("delete", 1)
 def remove_vm(docker, vm):
     close_lan_firewall_ports(get_vm_id(vm))
     if vm.get("engine") == "docker-osx":
         remove_docker_osx_proxy(docker, get_container_name(vm))
-    if is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm) or native_vm_state(vm) == "running":
+    if is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm) or is_android_host() or native_vm_state(vm) == "running":
         if vm_state(docker, vm) == "running":
             power_action(docker, vm, "kill")
         _native_clear_pids(vm)
-        removed = remove_tree(vm["path"], None)
+        removed = remove_vm_files(vm)
         remove_tree(os.path.join(SNAPSHOT_ROOT, get_vm_id(vm)), None)
         if not removed:
-            print(f"[!] Silinemedi: {vm['path']}")
+            print(tr('[!] Silinemedi: {}').format(vm['path']))
             return False
-        reg = load_registry()
-        reg.pop(get_vm_id(vm), None)
-        save_registry(reg)
+        update_registry(get_vm_id(vm))
         return True
     subprocess.run(docker + ["rm", "-f", get_container_name(vm)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     online = docker if docker_usable(docker) else None
-    removed = remove_tree(vm["path"], online)
+    removed = remove_vm_files(vm, online)
     remove_tree(os.path.join(SNAPSHOT_ROOT, get_vm_id(vm)), online)
     if not removed:
-        print(f"[!] Silinemedi: {vm['path']}")
+        print(tr('[!] Silinemedi: {}').format(vm['path']))
         return False
-    reg = load_registry()
-    reg.pop(get_vm_id(vm), None)
-    save_registry(reg)
+    update_registry(get_vm_id(vm))
     return True
 
 
@@ -4117,7 +4454,10 @@ def _uninstall_linux_server_files(interactive=False):
         "rm -f /etc/systemd/system/zerovm-web.service; "
         "systemctl daemon-reload 2>/dev/null || true; fi; "
         + (f"if command -v ufw >/dev/null 2>&1; then ufw delete allow {old_port}/tcp >/dev/null 2>&1 || true; fi; " if old_port else "")
-        + f"rm -rf /usr/local/bin/zerovm /usr/local/bin/zerovm-web /etc/profile.d/zerovm.sh /etc/zerovm '{install_dir}'"
+        + "rm -rf /usr/local/bin/zerovm /usr/local/bin/zerovm-web /etc/profile.d/zerovm.sh /etc/zerovm; "
+        + "rm -rf " + " ".join(shlex.quote(os.path.join(install_dir, n)) for n in
+                               ("zerovm.py", "zerovm_core.py", "zerovm_gui.py", "install.sh", "README.md", "LICENSE", "__pycache__"))
+        + f"; rmdir {shlex.quote(install_dir)} 2>/dev/null || true"
     )
     if is_admin():
         subprocess.run(["sh", "-c", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -4137,7 +4477,7 @@ def _uninstall_linux_server_files(interactive=False):
 def uninstall_all(docker, installed, interactive=False):
     """ZeroVM klasöründeki her şeyi, konteynerleri ve imajları siler. Docker kapalıysa dosyalar yine silinir."""
     for vm in installed:
-        if (is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm) or native_vm_state(vm) == "running") and vm_state(docker, vm) == "running":
+        if (is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm) or is_android_host() or native_vm_state(vm) == "running") and vm_state(docker, vm) == "running":
             power_action(docker, vm, "kill")
     _uninstall_linux_server_files(interactive=interactive)
     online = docker if docker_usable(docker) else None
@@ -4153,20 +4493,33 @@ def uninstall_all(docker, installed, interactive=False):
         print(tr('\n[!] Docker çalışmıyor: konteyner ve imajlar atlanıyor, dosyalar yine de silinecek.'))
 
     # Önce her sistemin kendi klasörü (özel konumlar dahil), sonra ZeroVM klasörünün tamamı.
-    paths = {i["path"] for i in installed} | set(load_registry().values())
-    if os.path.isdir(DEFAULT_STORAGE_ROOT):
-        paths.update(os.path.join(DEFAULT_STORAGE_ROOT, n) for n in os.listdir(DEFAULT_STORAGE_ROOT))
+    shared_home = home_is_shared(HOME_DIR)  # ör. eski sürümde ev dizini seçilmişse
+    vms = {i["path"]: i for i in installed}
+    for vm_id, path in load_registry().items():
+        vms.setdefault(path, {"id": vm_id, "path": path})
+    if os.path.isdir(DEFAULT_STORAGE_ROOT) and not shared_home:
+        for n in os.listdir(DEFAULT_STORAGE_ROOT):
+            path = os.path.join(DEFAULT_STORAGE_ROOT, n)
+            vms.setdefault(path, {"id": n, "path": path})
     failed = []
-    for path in sorted(paths):
-        print(f"[*] Siliniyor: {path}")
-        if not remove_tree(path, online):
+    for path, vm in sorted(vms.items()):
+        print(tr('[*] Siliniyor: {}').format(path))
+        if not remove_vm_files(vm, online):
             failed.append(path)
-    for root in [DEFAULT_STORAGE_ROOT, SHARED_ROOT, SNAPSHOT_ROOT, BACKUP_ROOT, ICON_ROOT, TOOLS_ROOT] + [o for o, _ in OLD_DIRS]:
+    if shared_home:
+        ids = [get_vm_id(v) for v in vms.values()]
+        roots = [os.path.join(r, i) for r in (SHARED_ROOT, SNAPSHOT_ROOT) for i in ids]
+        print(tr("[i] {} içinde size ait dosyalar var; yalnızca ZeroVM sistemleri siliniyor.").format(HOME_DIR))
+    else:
+        roots = [DEFAULT_STORAGE_ROOT, SHARED_ROOT, SNAPSHOT_ROOT, BACKUP_ROOT, ICON_ROOT, TOOLS_ROOT,
+                 os.path.join(HOME_DIR, "activity")]
+    for root in roots + [o for o, _ in OLD_DIRS]:
         if os.path.lexists(root):
-            print(f"[*] Siliniyor: {root}")
+            print(tr('[*] Siliniyor: {}').format(root))
             if not remove_tree(root, online):
                 failed.append(root)
     leftovers = [REGISTRY_FILE, ENV_READY_FLAG, WELCOME_DONE_FLAG, SETTINGS_FILE, _HOME_PTR] + [o for o, _ in OLD_FILES]
+    leftovers += [os.path.join(HOME_DIR, n) for n in ("web-cert.pem", "web-key.pem")]
     if os.path.isdir(HOME_DIR):
         leftovers += [os.path.join(HOME_DIR, n) for n in os.listdir(HOME_DIR) if n.startswith("registry.json.")]
     for path in leftovers:
@@ -4432,7 +4785,7 @@ def _install_docker_dmg_macos(gui=True):
         else:
             cmd = ["ditto", os.path.join(mnt, "Docker.app"), "/Applications/Docker.app"]
         if gui:
-            sh_cmd = " ".join(f"'{c}'" for c in cmd)
+            sh_cmd = shlex.join(cmd).replace("\\", "\\\\").replace('"', '\\"')
             rc = subprocess.run(["osascript", "-e", f'do shell script "{sh_cmd}" with administrator privileges'], check=False).returncode
         else:
             rc = subprocess.run(([] if is_admin() else ["sudo"]) + cmd, check=False).returncode
@@ -4698,6 +5051,330 @@ def get_vm_recommendations(specs):
         {"name": tr('Windows 11 (ARM64)'), "ok": (specs.get("arch") == "arm64" and kvm and ram >= 8 and cpu >= 4),
          "note": tr('Akıcı (yerel ARM64 KVM)') if (specs.get("arch") == "arm64" and kvm and ram >= 8 and cpu >= 4) else tr('Yavaş (TCG çapraz emülasyon / KVM kapalı)')},
     ]
+
+
+__all__ = [k for k in list(globals()) if not k.startswith("__")]
+
+
+# ---------------- hesaplar (web paneli ve terminal ortak) ----------------
+ACCOUNTS_FILE = os.path.join(os.path.expanduser("~"), ".zerovm_accounts.json")
+CURRENT_USER = ""  # yalnızca terminal menüsü kullanır
+
+
+_ACCOUNTS_LOCK = threading.RLock()
+
+
+def _locked(func):
+    """Oku-değiştir-yaz işlemleri birbirinin kaydını ezmesin."""
+    def run(*args, **kwargs):
+        with _ACCOUNTS_LOCK:
+            return func(*args, **kwargs)
+    return run
+
+
+def _account_settings():
+    for path in (ACCOUNTS_FILE, SETTINGS_FILE):  # ikincisi: eski sürümden taşıma
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def _save_account_settings(data):
+    data = {k: data[k] for k in ("users", "owners", "admin") if k in data}
+    # önce geçici dosyaya yaz, sonra tek adımda değiştir: yarım dosya hiç okunmaz
+    tmp = f"{ACCOUNTS_FILE}.{os.getpid()}.tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=4)
+    for attempt in range(50):
+        try:
+            os.replace(tmp, ACCOUNTS_FILE)
+            break
+        except PermissionError:  # Windows: dosya o an okunuyor olabilir
+            if attempt == 49:
+                raise
+            time.sleep(0.02)
+
+
+def _password_hash(password, salt):
+    import hashlib
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8", "replace"), bytes.fromhex(salt), 600000).hex()
+
+
+def has_accounts():
+    return bool(_account_settings().get("users"))
+
+
+PASSWORD_MIN, PASSWORD_MAX = 12, 128
+_COMMON_WORDS = {"password", "passw", "pssword", "parola", "sifre", "şifre", "qwerty", "qwertyuiop",
+                 "admin", "administrator", "welcome", "letmein", "iloveyou", "zerovm", "asdfgh"}
+
+
+def password_issues(password, name=""):
+    """Parolanın karşılamadığı kurallar (boş liste: güçlü)."""
+    en = get_lang() == "en"
+    letters = "".join(ch for ch in password.lower() if ch.isalpha())
+    name = name.strip().lower()
+    rules = (
+        (PASSWORD_MIN <= len(password) <= PASSWORD_MAX, f"en az {PASSWORD_MIN} karakter", f"at least {PASSWORD_MIN} characters"),
+        (any(ch.isupper() for ch in password), "bir büyük harf", "an uppercase letter"),
+        (any(ch.islower() for ch in password), "bir küçük harf", "a lowercase letter"),
+        (any(ch.isdigit() for ch in password), "bir rakam", "a digit"),
+        (any(not ch.isalnum() for ch in password), "bir sembol", "a symbol"),
+        (not (name and name in password.lower()), "kullanıcı adını içermemeli", "must not contain the username"),
+        (letters not in _COMMON_WORDS, "yaygın bir parola olmamalı", "must not be a common password"),
+    )
+    return [en_text if en else tr_text for ok, tr_text, en_text in rules if not ok]
+
+
+def password_error(password, name=""):
+    issues = password_issues(password, name)
+    if not issues:
+        return ""
+    return ("Weak password. Needed: " if get_lang() == "en" else "Parola zayıf. Gerekli: ") + ", ".join(issues) + "."
+
+
+def account_stamp(user):
+    """Parola değişince veya hesap silinince değişir; eski oturumlar buna göre düşer."""
+    return _account_settings().get("users", {}).get(user, {}).get("salt", "")
+
+
+def list_users():
+    return sorted(_account_settings().get("users", {}))
+
+
+def _admin_target(actor, target):
+    en = get_lang() == "en"
+    if actor != admin_user():
+        return "Administrator only." if en else "Yalnızca yönetici yapabilir."
+    if target == actor or target not in list_users():
+        return "User not found." if en else "Kullanıcı bulunamadı."
+    return ""
+
+
+@_locked
+def delete_account(actor, target):
+    """Hesabı siler; sistemleri ve yedekleri yöneticiye geçer. Hata mesajı ya da boş metin döndürür."""
+    error = _admin_target(actor, target)
+    if error:
+        return error
+    data = _account_settings()
+    data["admin"] = actor
+    del data["users"][target]
+    data["owners"] = {k: actor if v == target else v for k, v in data.get("owners", {}).items()}
+    _save_account_settings(data)
+    move_activity(target)
+    record("account_delete", target, user=actor)
+    return ""
+
+
+@_locked
+def reset_password(actor, target, password):
+    error = _admin_target(actor, target) or password_error(password, target)
+    if error:
+        return error
+    data = _account_settings()
+    data.setdefault("admin", actor)
+    rec = data["users"][target]
+    rec["salt"] = os.urandom(16).hex()
+    rec["hash"] = _password_hash(password, rec["salt"])
+    _save_account_settings(data)
+    record("password_reset", target, user=actor)
+    return ""
+
+
+@_locked
+def create_account(name, password):
+    """Hata varsa mesajını, başarılıysa boş metin döndürür."""
+    import re
+    en = get_lang() == "en"
+    name = name.strip().lower()
+    if not re.fullmatch(r"[a-z0-9_.-]{3,32}", name):
+        return "Username: 3-32 characters (a-z, 0-9, . _ -)." if en else "Kullanıcı adı: 3-32 karakter (a-z, 0-9, . _ -)."
+    error = password_error(password, name)
+    if error:
+        return error
+    data = _account_settings()
+    users = data.setdefault("users", {})
+    if name in users:
+        return "This username is taken." if en else "Bu kullanıcı adı alınmış."
+    salt = os.urandom(16).hex()
+    users[name] = {"salt": salt, "hash": _password_hash(password, salt)}
+    data.setdefault("admin", next(iter(users)))
+    _save_account_settings(data)
+    move_activity(name)
+    record("account_create", name, user=name)
+    return ""
+
+
+def check_account(name, password):
+    import hmac
+    rec = _account_settings().get("users", {}).get(name.strip().lower())
+    hashed = _password_hash(password, rec["salt"] if rec else "00" * 16)
+    return bool(rec) and hmac.compare_digest(hashed, rec["hash"])
+
+
+@_locked
+def reset_accounts():
+    data = _account_settings()
+    for user in data.get("users", {}):
+        move_activity(user)
+    for key in ("users", "owners", "admin"):
+        data.pop(key, None)
+    _save_account_settings(data)
+
+__all__ = [k for k in list(globals()) if not k.startswith("__")]
+
+
+def admin_user():
+    data = _account_settings()
+    return data.get("admin") or next(iter(data.get("users", {})), "")
+
+
+def owner_of(key):
+    """Sahibi kaydedilmemiş (eski) sistemler ve yedekler yöneticiye aittir."""
+    return _account_settings().get("owners", {}).get(key) or admin_user()
+
+
+@_locked
+def set_owner(key, user):
+    data = _account_settings()
+    data.setdefault("owners", {})[key] = user
+    _save_account_settings(data)
+
+
+def my_vms(vms, user):
+    return [v for v in vms if owner_of(get_vm_id(v)) == user]
+
+
+def display_name(user):
+    return _account_settings().get("users", {}).get(user, {}).get("display") or user
+
+
+@_locked
+def update_account(user, display, name, current, password):
+    """(hata, yeni kullanıcı adı) döndürür."""
+    import re
+    en = get_lang() == "en"
+    name = name.strip().lower() or user
+    if (name != user or password) and not check_account(user, current):
+        return ("Current password is wrong." if en else "Mevcut parola yanlış."), user
+    data = _account_settings()
+    users = data["users"]
+    if name != user and (name in users or not re.fullmatch(r"[a-z0-9_.-]{3,32}", name)):
+        return ("Username is taken or invalid." if en else "Kullanıcı adı alınmış ya da geçersiz."), user
+    if password and password_error(password, name):
+        return password_error(password, name), user
+    data["admin"] = data.get("admin") or next(iter(users))
+    rec = users.pop(user)
+    rec["display"] = display.strip()[:40]
+    if password:
+        rec["salt"] = os.urandom(16).hex()
+        rec["hash"] = _password_hash(password, rec["salt"])
+    users[name] = rec
+    if data["admin"] == user:
+        data["admin"] = name
+    data["owners"] = {k: name if v == user else v for k, v in data.get("owners", {}).items()}
+    _save_account_settings(data)
+    if name != user:
+        move_activity(user, name)
+    record("account_update", name, user=name)
+    return "", name
+
+
+def id_free(vm_id, user):
+    """Kimlik bu hesapça kullanılabilir mi? Silinen sistemden kalan paylaşım/anlık görüntü
+    dosyaları olduğu için sahibi kayıtlı bir kimlik başka hesaba verilmez."""
+    owner = _account_settings().get("owners", {}).get(vm_id)
+    if owner:
+        return owner == user
+    folders = (load_registry().get(vm_id) or os.path.join(DEFAULT_STORAGE_ROOT, vm_id),
+               os.path.join(SHARED_ROOT, vm_id), os.path.join(SNAPSHOT_ROOT, vm_id))
+    return user == admin_user() or not any(os.path.isdir(d) and os.listdir(d) for d in folders)
+
+
+# ---------------- otomatik yedek (hesaba özel) ----------------
+AUTO_MARK = "-oto-"
+
+
+def get_auto_backup(user):
+    saved = _account_settings().get("users", {}).get(user, {}).get("auto_backup") or {}
+    return {"hours": int(saved.get("hours", 0)), "keep": int(saved.get("keep", 3))}
+
+
+@_locked
+def set_auto_backup(user, hours, keep):
+    hours, keep = int(hours), int(keep)
+    if not 0 <= hours <= 720 or not 1 <= keep <= 30:
+        raise ValueError("Interval: 0-720 hours, keep: 1-30." if get_lang() == "en" else "Aralık: 0-720 saat, saklanan: 1-30.")
+    data = _account_settings()
+    data["users"][user]["auto_backup"] = {"hours": hours, "keep": keep}
+    _save_account_settings(data)
+    record("auto_backup_settings", f"{hours}h/{keep}", user=user)
+
+
+def auto_backups(vm_id):
+    """Bu sistemin otomatik yedekleri, eskiden yeniye. Elle alınanlar listeye girmez."""
+    pattern = re.compile(re.escape(vm_id + AUTO_MARK) + r"\d{8}-\d{6}\.tar")
+    names = os.listdir(BACKUP_ROOT) if os.path.isdir(BACKUP_ROOT) else []
+    return [os.path.join(BACKUP_ROOT, n) for n in sorted(names) if pattern.fullmatch(n)]
+
+
+def due_backups(docker, user):
+    """Süresi gelmiş ve kapalı sistemler. Açık sistem bir sonraki denetimde yeniden ele alınır."""
+    hours = get_auto_backup(user)["hours"]
+    if not hours:
+        return []
+    due = []
+    for vm in my_vms(get_installed_vms(*get_host_specs()), user):
+        if vm.get("engine") == "docker-osx" or os.path.isfile(os.path.join(vm["path"], ".docker_osx")):
+            continue
+        old = auto_backups(get_vm_id(vm))
+        if old and time.time() - os.path.getmtime(old[-1]) < hours * 3600:
+            continue
+        if vm_state(docker, vm) not in ("running", "paused", "restarting"):
+            due.append(vm)
+    return due
+
+
+def run_auto_backups(docker, user, vms):
+    keep, ok = get_auto_backup(user)["keep"], True
+    os.makedirs(BACKUP_ROOT, exist_ok=True)
+    for vm in vms:
+        vm_id = get_vm_id(vm)
+        try:
+            if shutil.disk_usage(BACKUP_ROOT).free < vm["size_gb"] * 1.1 * 1024 ** 3:
+                record("auto_backup", vm_id, "başarısız", user, "yetersiz disk alanı")
+                ok = False
+                continue
+            name = f"{vm_id}{AUTO_MARK}{time.strftime('%Y%m%d-%H%M%S')}.tar"
+            set_owner("backup:" + name, user)
+            if not backup_vm(docker, vm, os.path.join(BACKUP_ROOT, name)):
+                ok = False
+                continue
+            for old in auto_backups(vm_id)[:-keep]:  # yenisi alınmadan eskisi silinmez
+                os.remove(old)
+        except (OSError, tarfile.TarError) as e:
+            record("auto_backup", vm_id, "hata", user, e)
+            print(f"[!] {vm_id}: {e}")
+            ok = False
+    return ok
+
+
+def instance_for(item, user):
+    """Katalog sistemi başka hesaptaysa bu hesaba özel kimlikli bir kopya tanımı döndürür."""
+    base = get_vm_id(item)
+    vm_id, n = base, 0
+    while True:
+        probe = dict(item, id=vm_id)
+        if id_free(vm_id, user):
+            return probe if n else item
+        n += 1
+        vm_id = f"{base}_u_{user}" + (str(n) if n > 1 else "")
 
 
 __all__ = [k for k in list(globals()) if not k.startswith("__")]

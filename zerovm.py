@@ -1,7 +1,6 @@
 """ZeroVM komut satırı arayüzü (zerovm_core modülüne bağımlıdır)."""
 import argparse
 import ctypes
-import getpass
 import json
 import os
 import platform
@@ -34,7 +33,7 @@ def elevate_windows():
 
 def cleanup_media_menu(total_cpu, total_ram):
     docker = get_docker_cmd()
-    candidates = [(vm, find_install_media(vm["path"])) for vm in get_installed_vms(total_cpu, total_ram)]
+    candidates = [(vm, find_install_media(vm["path"])) for vm in my_vms(get_installed_vms(total_cpu, total_ram), core.CURRENT_USER)]
     candidates = [(vm, media) for vm, media in candidates if media]
     if not candidates:
         print(tr('\n[i] Temizlenecek kurulum dosyası bulunamadı.'))
@@ -48,18 +47,18 @@ def cleanup_media_menu(total_cpu, total_ram):
     if not choice.isdigit() or not 1 <= int(choice) <= len(candidates):
         return
     vm, media = candidates[int(choice) - 1]
-    if is_container_running(docker, get_container_name(vm)):
+    if vm_state(docker, vm) in ("running", "paused", "restarting"):
         print(tr('[!] Bu sistem çalışıyor. Önce durdurun.'))
         return
     print(tr('[!] Yalnızca kurulum TAMAMEN bittiyse silin. Canlı (live) sistemler bu dosyalar olmadan açılmaz.'))
-    if input("Silinsin mi? (e/h): ").strip().lower() not in ("e", "y"):
+    if input(tr('Silinsin mi? (e/h): ')).strip().lower() not in ("e", "y"):
         return
     for path in media:
         try:
             os.remove(path)
-            print(f"[+] Silindi: {path}")
+            print(tr('[+] Silindi: {}').format(path))
         except OSError as e:
-            print(f"[!] Silinemedi: {path} ({e})")
+            print(tr('[!] Silinemedi: {}').format(f'{path} ({e})'))
 
 
 def install_linux_rdp_client(distro, sudo):
@@ -222,7 +221,7 @@ def setup_linux_environment(distro):
             pass
 
     headless = is_headless()
-    print("[*] Sistem gereksinimleri kontrol ediliyor (Docker, QEMU{})...".format("" if headless else ", FreeRDP"))
+    print(tr('[*] Sistem gereksinimleri kontrol ediliyor (Docker, QEMU{})...').format("" if headless else ", FreeRDP"))
     if not shutil.which("docker"):
         print(tr('[*] {} üzerinde Docker kuruluyor...').format(distro.capitalize()))
         if distro in ["ubuntu", "debian"]:
@@ -348,7 +347,6 @@ def setup_macos_environment():
 
 
 def prompt_hardware_settings(item, total_cpu, total_ram, current_cfg, is_new_install=True):
-    vm_id = get_vm_id(item)
     print(tr('\n--- {} | Kurulum & Donanım Ayarları (Sistem: {} CPU, {} GB RAM) ---').format(item['name'], total_cpu, total_ram))
     print(tr("[i] Varsayılan/mevcut değerleri kabul etmek için doğrudan Enter'a basın.\n"))
     storage_dir = current_cfg["storage_dir"]
@@ -472,7 +470,7 @@ def ask_network_mode(item, cfg):
 
 
 def start_installed_menu(kvm_enabled, total_cpu, total_ram):
-    installed = get_installed_vms(total_cpu, total_ram)
+    installed = my_vms(get_installed_vms(total_cpu, total_ram), core.CURRENT_USER)
     if not installed:
         print(tr("\n[i] Henüz kurulu bir işletim sistemi yok. Önce 'Yeni İşletim Sistemi Kur' seçeneğini kullanın."))
         return
@@ -522,9 +520,12 @@ def install_custom_iso(kvm_enabled, total_cpu, total_ram):
         "image": image_for_arch(arch),
         "default_disk": 32
     }
+    target = instance_for(target, core.CURRENT_USER)
     if is_name_taken(target):
         print(tr('[!] Bu ad mevcut bir sistemle çakışıyor. Farklı bir ad girin.'))
         return
+    set_owner(get_vm_id(target), core.CURRENT_USER)
+    core.record("create", get_vm_id(target))
     default_cfg = assign_free_ports(load_vm_config(target, total_cpu, total_ram), get_installed_vms(total_cpu, total_ram))
     new_cfg = prompt_hardware_settings(target, total_cpu, total_ram, default_cfg, is_new_install=True)
     if is_headless():
@@ -551,7 +552,7 @@ def install_new_menu(kvm_enabled, total_cpu, total_ram):
     if fam_choice not in family_map:
         return
     family = family_map[fam_choice]
-    available = [val for val in OS_CATALOG.values() if val["family"] == family and not is_vm_installed(val)]
+    available = [val for val in OS_CATALOG.values() if val["family"] == family and not is_vm_installed(instance_for(val, core.CURRENT_USER))]
     if not available:
         print(tr('\n[i] Desteklenen tüm {} sürümleri zaten kurulu!').format(get_family_label(family)))
         return
@@ -573,6 +574,9 @@ def install_new_menu(kvm_enabled, total_cpu, total_ram):
         target = available[idx]
         if not arch_native(get_vm_arch(target), get_host_arch()):
             print(tr('[!] UYARI: Çapraz mimari emülasyonu ({} -> {}) KVM olmadan TCG ile çalışır ve belirgin şekilde YAVAŞ olacaktır.').format(get_host_arch(), get_vm_arch(target)))
+        target = instance_for(target, core.CURRENT_USER)
+        set_owner(get_vm_id(target), core.CURRENT_USER)
+        core.record("create", get_vm_id(target))
         default_cfg = assign_free_ports(load_vm_config(target, total_cpu, total_ram), get_installed_vms(total_cpu, total_ram))
         new_cfg = prompt_hardware_settings(target, total_cpu, total_ram, default_cfg, is_new_install=True)
         if is_headless():
@@ -584,13 +588,16 @@ def install_new_menu(kvm_enabled, total_cpu, total_ram):
 def stop_containers_menu(total_cpu, total_ram):
     docker = get_docker_cmd()
     print(tr('[*] Çalışan tüm ZeroVM konteynerleri durduruluyor...'))
-    res = subprocess.run(docker + ["ps", "--filter", "name=zerovm-", "--format", "{{.Names}}"],
-                         capture_output=True, text=True)
-    for name in res.stdout.splitlines():
-        if name.startswith("zerovm-"):
+    try:
+        names = subprocess.run(docker + ["ps", "--filter", "name=zerovm-", "--format", "{{.Names}}"],
+                               capture_output=True, text=True).stdout.splitlines()
+    except OSError:
+        names = []
+    for name in names:
+        if name.startswith("zerovm-") and owner_of(name[7:]) == core.CURRENT_USER:
             subprocess.run(docker + ["stop", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for item in get_installed_vms(total_cpu, total_ram):
-        if is_arm32(item) or is_ios_vm(item) or is_wsl_qemu_vm(item) or native_vm_state(item) == "running":
+    for item in my_vms(get_installed_vms(total_cpu, total_ram), core.CURRENT_USER):
+        if is_arm32(item) or is_ios_vm(item) or is_wsl_qemu_vm(item) or is_android_host() or native_vm_state(item) == "running":
             if vm_state(docker, item) == "running":
                 power_action(docker, item, "stop")
     print(tr('[+] Tüm sanal makineler güvenli şekilde durduruldu.'))
@@ -598,7 +605,7 @@ def stop_containers_menu(total_cpu, total_ram):
 
 def delete_single_vm(total_cpu, total_ram):
     docker = get_docker_cmd()
-    installed = get_installed_vms(total_cpu, total_ram)
+    installed = my_vms(get_installed_vms(total_cpu, total_ram), core.CURRENT_USER)
     if not installed:
         print(tr('\n[i] Sistemde kurulu herhangi bir sanal işletim sistemi bulunamadı.'))
         return
@@ -622,12 +629,12 @@ def delete_single_vm(total_cpu, total_ram):
 
 def delete_icons_cli():
     if not os.path.isdir(core.ICON_ROOT):
-        print("[i] Silinecek logo yok.")
+        print(tr('[i] Silinecek logo yok.'))
         return
     count = len([n for n in os.listdir(core.ICON_ROOT) if os.path.isfile(os.path.join(core.ICON_ROOT, n))])
     if input(tr('{} logo dosyası silinecek (arayüzde harf rozetine dönülür). Emin misiniz? (e/h): ').format(count)).strip().lower() not in ("e", "y"):
         return
-    print("[+] Logolar silindi." if remove_tree(core.ICON_ROOT) else tr('[!] Logo klasörü silinemedi.'))
+    print(tr('[+] Logolar silindi.') if remove_tree(core.ICON_ROOT) else tr('[!] Logo klasörü silinemedi.'))
 
 
 def full_uninstall(total_cpu, total_ram, auto_confirm=False):
@@ -652,13 +659,13 @@ def full_uninstall(total_cpu, total_ram, auto_confirm=False):
 
 
 def pick_vm(total_cpu, total_ram):
-    installed = get_installed_vms(total_cpu, total_ram)
+    installed = my_vms(get_installed_vms(total_cpu, total_ram), core.CURRENT_USER)
     if not installed:
-        print("\n[i] Kurulu sistem yok.")
+        print(tr('\n[i] Kurulu sistem yok.'))
         return None
     print()
     for idx, vm in enumerate(installed, 1):
-        state = container_state(get_docker_cmd(), get_container_name(vm)) or tr('kapalı')
+        state = vm_state(get_docker_cmd(), vm) or tr('kapalı')
         print(f"  [{idx}] {vm['name']} ({state})")
     print(tr('  [0] Geri Dön'))
     choice = input(tr('\nSistem seçin: ')).strip()
@@ -681,7 +688,7 @@ def submenu(title, entries):
             try:
                 entries[int(choice) - 1][1]()
             except (OSError, shutil.Error, tarfile.TarError) as e:
-                print(f"[!] Hata: {e}")
+                print(tr('[!] Hata: {}').format(e))
         else:
             print(tr('Geçersiz seçim.'))
 
@@ -722,7 +729,10 @@ def backup_cli(vm):
         folder = core.BACKUP_ROOT
         os.makedirs(folder, exist_ok=True)
     if os.path.isdir(folder):
-        backup_vm(get_docker_cmd(), vm, unique_path(folder, f"{get_vm_id(vm)}-yedek.tar"))
+        dest = unique_path(folder, f"{get_vm_id(vm)}-yedek.tar")
+        if os.path.abspath(folder) == os.path.abspath(core.BACKUP_ROOT):
+            set_owner("backup:" + os.path.basename(dest), core.CURRENT_USER)
+        backup_vm(get_docker_cmd(), vm, dest)
     else:
         print(tr('[!] Klasör bulunamadı.'))
 
@@ -730,7 +740,7 @@ def backup_cli(vm):
 def restore_cli():
     path = ask_paths(tr('Yedek dosyasının yolu (.tar) [Enter: yedekler klasöründen seç]: '))
     if not path:
-        names = sorted(n for n in os.listdir(core.BACKUP_ROOT) if n.endswith(".tar")) if os.path.isdir(core.BACKUP_ROOT) else []
+        names = sorted(n for n in os.listdir(core.BACKUP_ROOT) if n.endswith(".tar") and owner_of("backup:" + n) == core.CURRENT_USER) if os.path.isdir(core.BACKUP_ROOT) else []
         if not names:
             print(tr('[i] {} içinde yedek yok.').format(core.BACKUP_ROOT))
             return
@@ -740,7 +750,11 @@ def restore_cli():
         if not (choice.isdigit() and 1 <= int(choice) <= len(names)):
             return
         path = os.path.join(core.BACKUP_ROOT, names[int(choice) - 1])
-    restore_vm(path)
+    name = os.path.basename(path)
+    if os.path.dirname(os.path.realpath(path)) == os.path.realpath(core.BACKUP_ROOT) and owner_of("backup:" + name) != core.CURRENT_USER:
+        print("[!] You do not have access to this." if get_lang() == "en" else "[!] Bu işlem için yetkiniz yok.")
+        return
+    restore_vm(path, core.CURRENT_USER)
 
 
 def clone_cli(vm):
@@ -829,7 +843,7 @@ def first_run_welcome_cli(non_interactive=False):
     print(f"  CPU    : {specs['cpu_name']} ({specs['cpu_cores']} CPU)")
     print(f"  RAM    : {specs['ram_gb']} GB")
     print(f"  GPU    : {specs['gpu_name']}")
-    print(f"  KVM    : {'AKTİF' if specs['kvm'] else 'KAPALI'}")
+    print(f"  KVM    : {tr('AKTİF') if specs['kvm'] else tr('KAPALI')}")
     print("\n" + tr('[2] Gerekli Programlar ve Bağımlılıklar'))
     for d in deps:
         mark = "✓" if d["ok"] else "✗"
@@ -875,8 +889,8 @@ def show_web_url_cli():
         st = subprocess.run(["systemctl", "is-active", "zerovm-web.service"], capture_output=True, text=True)
         print(f"zerovm-web.service: {(st.stdout or st.stderr).strip() or 'unknown'}")
     if tok:
-        print(f"LAN URL  : http://{get_lan_ip()}:{port}/?token={tok}")
-        print(f"Local URL: http://127.0.0.1:{port}/?token={tok}")
+        print(f"LAN URL  : https://{get_lan_ip()}:{port}/?token={tok}")
+        print(f"Local URL: https://127.0.0.1:{port}/?token={tok}")
     else:
         print(tr('[i] Kayıtlı web token bulunamadı. Başlatmak için: zerovm --web --lan'))
 
@@ -922,6 +936,7 @@ def parse_cli_args():
     parser.add_argument("--list", action="store_true", help="List installed VMs and exit")
     parser.add_argument("--start", metavar="VM", help="Start an installed VM by name or ID")
     parser.add_argument("--stop", metavar="VM", help="Stop a running VM by name or ID")
+    parser.add_argument("--auto-backup", action="store_true", help="Run due automatic backups and exit (cron / Task Scheduler)")
     parser.add_argument("--stop-all", action="store_true", help="Stop all running VMs")
     parser.add_argument("--info", metavar="VM", help="Show detailed info for a VM")
     parser.add_argument("--lan", action="store_true", help="Expose VM on LAN (0.0.0.0) when using --start")
@@ -936,28 +951,237 @@ def parse_cli_args():
 
 def _find_installed_vm(query, total_cpu, total_ram):
     q = (query or "").strip().lower()
-    for vm in get_installed_vms(total_cpu, total_ram):
+    for vm in my_vms(get_installed_vms(total_cpu, total_ram), core.CURRENT_USER):
         if get_vm_id(vm).lower() == q or vm["name"].lower() == q or os.path.basename(vm["path"]).lower() == q:
             return vm
-    for vm in get_installed_vms(total_cpu, total_ram):
+    for vm in my_vms(get_installed_vms(total_cpu, total_ram), core.CURRENT_USER):
         if q in get_vm_id(vm).lower() or q in vm["name"].lower():
             return vm
     return None
+
+
+def list_vms_cli(docker, total_cpu, total_ram):
+    installed = my_vms(get_installed_vms(total_cpu, total_ram), core.CURRENT_USER)
+    if not installed:
+        print(tr("\n[i] Henüz kurulu bir işletim sistemi yok."))
+        return
+    for vm in installed:
+        c = vm["config"]
+        st = vm_state(docker, vm) or tr('kapalı')
+        net = "LAN" if c.get("lan_access") else "Localhost"
+        print(f"- [{st}] {vm['name']} (id: {get_vm_id(vm)} | {c['ram_gb']}GB RAM, {c['cpu_cores']} CPU | Port:{c['web_port']} | {net})")
+
+
+def _require_vm(query, total_cpu, total_ram):
+    vm = _find_installed_vm(query, total_cpu, total_ram)
+    if not vm:
+        print(tr('Sistem bulunamadı.') + f" ({query})")
+        sys.exit(1)
+    return vm
+
+
+PASSWORD_HELP = {False: "Parola: en az 12 karakter, büyük ve küçük harf, rakam, sembol; kullanıcı adını içermesin.",
+                 True: "Password: 12+ characters, upper and lower case, a digit, a symbol; without the username."}
+
+
+def _warn_weak(name, password):
+    if core.password_issues(password, name):
+        print("[!] Your password is weak. Change it under Account." if get_lang() == "en"
+              else "[!] Parolanız zayıf. Hesap menüsünden değiştirin.")
+
+
+def _ask_new_account():
+    import getpass
+    while True:
+        en = get_lang() == "en"
+        name = input("New username: " if en else "Yeni kullanıcı adı: ")
+        print(PASSWORD_HELP[get_lang() == "en"])
+        password = getpass.getpass("Password: " if en else "Parola: ")
+        if password != getpass.getpass("Repeat password: " if en else "Parola (tekrar): "):
+            print("Passwords do not match." if en else "Parolalar eşleşmiyor.")
+            continue
+        error = core.create_account(name, password)
+        if not error:
+            print("[+] Account created." if en else "[+] Hesap oluşturuldu.")
+            return name.strip().lower()
+        print(error)
+
+
+def cli_login():
+    """Giriş yapılan kullanıcı adını döndürür; başarısızsa programdan çıkar."""
+    import getpass
+    import time
+    en = get_lang() == "en"
+    if not core.has_accounts():
+        if not sys.stdin.isatty():
+            sys.exit("No account yet. Run zerovm.py in a terminal first." if en else "Henüz hesap yok. Önce zerovm.py'yi terminalde çalıştırın.")
+        print("Create your first account." if en else "İlk hesabınızı oluşturun.")
+        return _ask_new_account()
+    name, password = os.environ.get("ZEROVM_USER"), os.environ.get("ZEROVM_PASSWORD")
+    if name and password:
+        if core.check_account(name, password):
+            core.record("login", "terminal", user=name.strip().lower())
+            return name.strip().lower()
+        sys.exit("Wrong username or password." if en else "Kullanıcı adı veya parola yanlış.")
+    if not sys.stdin.isatty():
+        sys.exit("Set ZEROVM_USER and ZEROVM_PASSWORD." if en else "ZEROVM_USER ve ZEROVM_PASSWORD ayarlayın.")
+    for _ in range(5):
+        name = input("Username: " if en else "Kullanıcı adı: ")
+        password = getpass.getpass("Password: " if en else "Parola: ")
+        if core.check_account(name, password):
+            core.record("login", "terminal", user=name.strip().lower())
+            _warn_weak(name.strip().lower(), password)
+            return name.strip().lower()
+        print("Wrong username or password." if en else "Kullanıcı adı veya parola yanlış.")
+        time.sleep(2)
+    sys.exit(1)
+
+
+def show_activity_cli():
+    rows = core.read_activity(core.CURRENT_USER, 40)
+    for e in reversed(rows):
+        print(f"  {e['time']}  {e['action']:<20} {e['target']:<28} {e['status']} {e.get('detail', '')}")
+    if not rows:
+        print("  No activity yet." if get_lang() == "en" else "  Henüz işlem kaydı yok.")
+
+
+def auto_backup_menu():
+    en, now = get_lang() == "en", core.get_auto_backup(core.CURRENT_USER)
+    hours = input(f"Interval in hours, 0=off [{now['hours']}]: " if en else f"Kaç saatte bir, 0=kapalı [{now['hours']}]: ").strip()
+    keep = input(f"Copies to keep per system [{now['keep']}]: " if en else f"Sistem başına saklanacak kopya [{now['keep']}]: ").strip()
+    try:
+        core.set_auto_backup(core.CURRENT_USER, hours or now["hours"], keep or now["keep"])
+        print("Saved. Runs while the web panel is open, or with --auto-backup." if en
+              else "Kaydedildi. Web paneli açıkken ya da --auto-backup ile çalışır.")
+    except ValueError as e:
+        print(f"[!] {e}")
+
+
+def users_menu(admin):
+    """Yönetici: kullanıcıları listele, parola sıfırla, sil."""
+    import getpass
+    while True:
+        en = get_lang() == "en"
+        L = lambda tr_text, en_text: en_text if en else tr_text
+        others = [u for u in core.list_users() if u != admin]
+        print(f"\n---------- {L('Kullanıcılar', 'Users')} ----------")
+        for idx, name in enumerate(others, 1):
+            print(f"  [{idx}] {display_name(name)} (@{name})")
+        if not others:
+            print(L("  Başka hesap yok.", "  No other accounts."))
+        print(tr('  [0] Geri Dön'))
+        choice = input(tr('\nSeçiminiz: ')).strip()
+        if choice == "0":
+            return
+        if not (choice.isdigit() and 1 <= int(choice) <= len(others)):
+            print(tr('Geçersiz seçim.'))
+            continue
+        target = others[int(choice) - 1]
+        print(L("  [1] Parolayı sıfırla\n  [2] Hesabı sil\n  [0] Vazgeç", "  [1] Reset password\n  [2] Delete account\n  [0] Cancel"))
+        action = input(tr('\nSeçiminiz: ')).strip()
+        if action not in ("1", "2"):
+            continue
+        if not core.check_account(admin, getpass.getpass(L("Yönetici parolanız: ", "Your administrator password: "))):
+            print(L("Parola yanlış.", "Wrong password."))
+            continue
+        if action == "1":
+            print(PASSWORD_HELP[en])
+            password = getpass.getpass(L("Yeni parola: ", "New password: "))
+            if password != getpass.getpass(L("Parola (tekrar): ", "Repeat password: ")):
+                print(L("Parolalar eşleşmiyor.", "Passwords do not match."))
+                continue
+            error = core.reset_password(admin, target, password)
+        else:
+            sure = input(L(f"'{target}' silinsin mi? Sistemleri size geçer (e/h): ", f"Delete '{target}'? Its systems move to you (y/n): ")).strip().lower()
+            if sure not in ("e", "y"):
+                continue
+            error = core.delete_account(admin, target)
+        print(error or L("[+] Tamam.", "[+] Done."))
+
+
+def account_menu(user):
+    """Hesap alt menüsü. Menüden çıkarken etkin kullanıcıyı döndürür."""
+    import getpass
+    while True:
+        en = get_lang() == "en"
+        L = lambda tr_text, en_text: en_text if en else tr_text
+        role = L("Yönetici", "Administrator") if user == admin_user() else L("Standart kullanıcı", "Standard user")
+        print(f"\n---------- {L('Hesap', 'Account')} ----------")
+        print(f"  {display_name(user)} (@{user}) - {role}\n")
+        print(L("  [1] Görünen adı değiştir\n  [2] Kullanıcı adını değiştir\n  [3] Parolayı değiştir",
+                "  [1] Change display name\n  [2] Change username\n  [3] Change password"))
+        print(L("  [4] Hesap değiştir / çıkış yap", "  [4] Switch account / sign out"))
+        is_admin_user = user == admin_user()
+        if is_admin_user:
+            print(L("  [5] Yeni hesap oluştur\n  [6] Kullanıcıları yönet", "  [5] Create new account\n  [6] Manage users"))
+        print(tr('  [0] Geri Dön'))
+        choice = input(tr('\nSeçiminiz: ')).strip()
+        if choice == "0":
+            return user
+        if choice == "4":
+            # ortam değişkenleri kalırsa aynı hesaba kendiliğinden geri girilir
+            os.environ.pop("ZEROVM_USER", None)
+            os.environ.pop("ZEROVM_PASSWORD", None)
+            user = core.CURRENT_USER = cli_login()
+            continue
+        if choice == "5" and is_admin_user:
+            _ask_new_account()
+            continue
+        if choice == "6" and is_admin_user:
+            users_menu(user)
+            continue
+        display, name, current, password = display_name(user), user, "", ""
+        if choice == "1":
+            display = input(L("Yeni görünen ad: ", "New display name: ")).strip()
+            if not display:
+                continue
+        elif choice == "2":
+            name = input(L("Yeni kullanıcı adı: ", "New username: ")).strip()
+            if not name:
+                continue
+            current = getpass.getpass(L("Mevcut parola: ", "Current password: "))
+        elif choice == "3":
+            current = getpass.getpass(L("Mevcut parola: ", "Current password: "))
+            password = getpass.getpass(L("Yeni parola: ", "New password: "))
+            if not password:
+                continue
+            if core.password_error(password, user):
+                print(core.password_error(password, user))
+                continue
+            if password != getpass.getpass(L("Parola (tekrar): ", "Repeat password: ")):
+                print(L("Parolalar eşleşmiyor.", "Passwords do not match."))
+                continue
+        else:
+            print(tr('Geçersiz seçim.'))
+            continue
+        # görünen ad hiç ayarlanmadıysa kullanıcı adıyla birlikte değişsin
+        if choice == "2" and display == user:
+            display = ""
+        error, user = core.update_account(user, display, name, current, password)
+        core.CURRENT_USER = user
+        print(error or L("[+] Kaydedildi.", "[+] Saved."))
 
 
 def main():
     args = parse_cli_args()
     if args.headless:
         os.environ["ZEROVM_HEADLESS"] = "1"
+    code = 0
     try:
         migrate_old_layout()
         print("==================================================")
         print(tr('      ZeroVM - Evrensel Sanal Sistem Yöneticisi   '))
         print("==================================================\n")
+        user = core.CURRENT_USER = cli_login()
         system, distro = get_os_info()
         total_cpu, total_ram = get_host_specs()
-        if args.uninstall:
+        if args.uninstall and user == admin_user():
             full_uninstall(total_cpu, total_ram, auto_confirm=bool(args.yes))
+            return
+        if args.auto_backup:
+            docker = get_docker_cmd()
+            if not core.run_auto_backups(docker, user, core.due_backups(docker, user)):
+                raise SystemExit(1)
             return
         if args.web_url:
             show_web_url_cli()
@@ -968,6 +1192,21 @@ def main():
             return
         print(tr('[*] Ana Sistem : {} ({}) | Donanım: {} CPU, {} GB RAM').format(system.upper(), distro.capitalize(), total_cpu, total_ram))
         print(tr('[*] Veri Klasörü: {}').format(core.HOME_DIR))
+
+        # Listeleme, bilgi ve kapatma komutları kurulum adımını çalıştırmaz.
+        if (args.list or args.stop_all or args.stop or args.info) and not (args.setup or args.start):
+            docker = get_docker_cmd()
+            if args.list:
+                list_vms_cli(docker, total_cpu, total_ram)
+            elif args.stop_all:
+                stop_containers_menu(total_cpu, total_ram)
+            else:
+                vm = _require_vm(args.stop or args.info, total_cpu, total_ram)
+                if args.info:
+                    print("\n" + vm_info(docker, vm))
+                elif not power_action(docker, vm, "stop"):
+                    code = 1
+            return
 
         first_run_welcome_cli(non_interactive=bool(args.setup and args.yes))
         if system == "windows":
@@ -984,41 +1223,12 @@ def main():
         if args.setup:
             print(tr('[+] Ortam hazır.'))
             return
-        if args.list:
-            installed = get_installed_vms(total_cpu, total_ram)
-            if not installed:
-                print(tr("\n[i] Henüz kurulu bir işletim sistemi yok."))
-                return
-            for vm in installed:
-                c = vm["config"]
-                st = vm_state(docker, vm)
-                net = "LAN" if c.get("lan_access") else "Localhost"
-                print(f"- [{st}] {vm['name']} (id: {get_vm_id(vm)} | {c['ram_gb']}GB RAM, {c['cpu_cores']} CPU | Port:{c['web_port']} | {net})")
-            return
-        if args.stop_all:
-            stop_containers_menu(total_cpu, total_ram)
-            return
-        if args.start or args.stop or args.info:
-            target_q = args.start or args.stop or args.info
-            vm = _find_installed_vm(target_q, total_cpu, total_ram)
-            if not vm:
-                print(tr('Sistem bulunamadı.') + f" ({target_q})")
-                sys.exit(1)
-            if args.info:
-                print("\n" + vm_info(docker, vm))
-            elif args.stop:
-                power_action(docker, vm, "stop")
-            elif args.start:
-                if args.lan:
-                    vm["config"]["lan_access"] = True
-                    save_vm_config(vm, vm["config"])
-                elif args.local:
-                    vm["config"]["lan_access"] = False
-                    save_vm_config(vm, vm["config"])
-                elif is_headless() and "lan_access" not in vm["config"]:
-                    vm["config"]["lan_access"] = True
-                    save_vm_config(vm, vm["config"])
-                launch_container(kvm, vm, vm["config"], "1")
+        if args.start:
+            vm = _require_vm(args.start, total_cpu, total_ram)
+            if args.lan or args.local:
+                vm["config"]["lan_access"] = bool(args.lan)
+                save_vm_config(vm, vm["config"])
+            launch_container(kvm, vm, vm["config"], "1")
             return
 
         def on_vm(func):
@@ -1061,7 +1271,8 @@ def main():
                 (tr('Sistem İçinden Nasıl Erişilir?'), on_vm(lambda vm: print(shared_help(vm))))])
 
         def backup_menu():
-            submenu(tr('Yedek'), [(tr('Yedek Al'), on_vm(backup_cli)), (tr('Yedekten Yükle'), restore_cli)])
+            submenu(tr('Yedek'), [(tr('Yedek Al'), on_vm(backup_cli)), (tr('Yedekten Yükle'), restore_cli),
+                                  ('Auto backup' if get_lang() == 'en' else 'Otomatik Yedek', auto_backup_menu)])
 
         def snapshot_menu():
             submenu(tr('Anlık Görüntü'), [
@@ -1079,29 +1290,40 @@ def main():
                 (tr('Depolama Klasörünü Aç'), on_vm(lambda vm: open_folder(vm["path"]))),
                 (tr('İmajı Güncelle'), on_vm(lambda vm: update_image(docker, vm["image"]))),
                 (tr('Kurulum Dosyalarını Temizle'), lambda: cleanup_media_menu(total_cpu, total_ram)),
-                (tr('Arayüz Logolarını Sil'), delete_icons_cli)])
+                (tr('Arayüz Logolarını Sil'), delete_icons_cli),
+                ('Activity log' if get_lang() == 'en' else 'İşlem Kaydı', show_activity_cli)])
 
-        menus = {"1": system_menu, "2": power_menu, "3": file_menu, "4": backup_menu, "5": tools_menu, "7": snapshot_menu, "8": language_menu}
+        menus = {"1": system_menu, "2": power_menu, "3": file_menu, "4": backup_menu, "5": tools_menu, "6": snapshot_menu, "7": language_menu}
         while True:
+            en = get_lang() == "en"
             print(tr('\n================ ZEROVM ANA MENÜ ================'))
-            print(tr('  [1] Sistem\n  [2] Güç\n  [3] Dosya\n  [4] Yedek\n  [5] Araçlar\n  [7] Anlık Görüntü\n  [8] Dil / Language'))
-            print(tr("  [6] ZeroVM'i Tamamen Kaldır\n  [0] Çıkış"))
+            print(tr('  [1] Sistem\n  [2] Güç\n  [3] Dosya\n  [4] Yedek\n  [5] Araçlar\n  [6] Anlık Görüntü\n  [7] Dil / Language'))
+            print(f"  [8] {'Account' if en else 'Hesap'} ({user})")
+            if user == admin_user():
+                print(tr("  [9] ZeroVM'i Tamamen Kaldır"))
+            print(tr('  [0] Çıkış'))
             action = input(tr('\nSeçiminiz: ')).strip()
-            if action in menus:
+            if action == "8":
+                user = account_menu(user)
+            elif action in menus:
                 menus[action]()
-            elif action == "6":
+            elif action == "9" and user == admin_user():
                 full_uninstall(total_cpu, total_ram)
                 break
             elif action == "0":
                 break
             else:
                 print(tr('Geçersiz seçim.'))
+    except SystemExit as e:
+        code = e.code
     except (KeyboardInterrupt, EOFError):
+        code = 130
         print(tr('\n[!] İşlem kullanıcı tarafından iptal edildi.'))
     except Exception as e:
-        print(f"\n[!] Beklenmeyen hata: {e}")
+        code = 1
+        print(tr('\n[!] Beklenmeyen hata: {}').format(e))
     finally:
-        pause_and_exit(0)
+        pause_and_exit(code)
 
 
 def ask_connection(item, cfg):
