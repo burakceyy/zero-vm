@@ -37,6 +37,9 @@ It ships as **three files** (`zerovm_core.py`, `zerovm.py`, `zerovm_gui.py`) tha
 - [Server and homelab installation](#server-and-homelab-installation)
 - [Using the web interface](#using-the-web-interface)
 - [Using the terminal menu](#using-the-terminal-menu)
+- [Accounts and sign-in](#accounts-and-sign-in)
+- [Activity log](#activity-log)
+- [Automatic backup](#automatic-backup)
 - [How it works](#how-it-works)
 - [Advanced QEMU hardware](#advanced-qemu-hardware)
 - [Android and iOS notes](#android-and-ios-notes)
@@ -208,7 +211,7 @@ sudo ./install.sh --with-service --port 8090
 
 ## Server and homelab installation
 
-ZeroVM automatically enters **headless / TTY mode** on Linux hosts when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set (or when `ZEROVM_HEADLESS=1` / `--headless` is used): it skips X11/GUI packages (`freerdp*-x11`, `xterm`), never launches a local browser or `xdg-open` in your SSH session, defaults new VMs to LAN access, and prints ready-to-use URLs and ports directly to the terminal.
+ZeroVM automatically enters **headless / TTY mode** on Linux hosts when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set (or when `ZEROVM_HEADLESS=1` / `--headless` is used): it skips X11/GUI packages (`freerdp*-x11`, `xterm`), never launches a local browser or `xdg-open` in your SSH session, defaults the LAN/Localhost prompt to LAN, and prints ready-to-use URLs and ports directly to the terminal.
 
 ### Automated Ubuntu Server / Homelab & Termux setup (`install.sh`)
 
@@ -248,13 +251,14 @@ zerovm --setup --yes              # Non-interactive host dependency check/setup
 zerovm --web --lan --port 8090    # Launch Web GUI accessible over LAN / external network
 zerovm --web --local --port 8090  # Launch Web GUI on localhost (for SSH tunneling)
 zerovm --web-url                  # Show active systemd Web GUI status and URLs
+zerovm --auto-backup              # Run due automatic backups for the signed-in account
 zerovm --uninstall                # Completely uninstall ZeroVM (interactive confirmation)
 ```
 
 ### Headless Web Dashboard, HTTPS & Uninstalling
 
-- **LAN mode (homelab):** Headless mode automatically binds to `0.0.0.0` when `--host` is omitted (`zerovm-web --port 8090 --no-browser`). A persistent `web_token` is saved in `settings.json` unless `--token` / `ZEROVM_WEB_TOKEN` is specified.
-- **Optional HTTPS:** Pass `--ssl-cert <cert.pem> --ssl-key <key.pem>` (or `ZEROVM_SSL_CERT` / `ZEROVM_SSL_KEY`) to serve the dashboard over HTTPS.
+- **LAN mode (homelab):** The dashboard binds to `127.0.0.1` unless you pass `--host 0.0.0.0` (or set `ZEROVM_WEB_HOST`). A persistent `web_token` is saved in `settings.json` unless `--token` / `ZEROVM_WEB_TOKEN` is specified.
+- **HTTPS by default:** The dashboard serves HTTPS using an auto-generated self-signed OpenSSL certificate. Pass `--ssl-cert <cert.pem> --ssl-key <key.pem>` (or `ZEROVM_SSL_CERT` / `ZEROVM_SSL_KEY`) for your own certificate, or `--http` only behind a TLS reverse proxy or SSH tunnel.
 - **Local-only + SSH tunnel:** Keep `--host 127.0.0.1` (and `--local` on VMs) and forward the port from your workstation:
   ```bash
   ssh -L 8090:127.0.0.1:8090 -L 8006:127.0.0.1:8006 <user>@<server-ip>
@@ -273,7 +277,7 @@ The window has three parts: a sidebar with your systems, the details of the sele
 - **New system**: create a system from the catalog or from a custom ISO link.
 - A search box and the list of installed systems, each with a status dot (running, paused, off).
 - **Restore from backup**: pick a `.tar` backup from your backups folder.
-- **Tools** (collapsible): ZeroVM folder, Download logos, Logo folder, Delete logos, Resource monitor.
+- **Tools** (collapsible): ZeroVM folder, Download logos, Logo folder, Delete logos, Resource monitor (administrator), Activity log and auto backup.
 - **Settings**, **Uninstall completely**, **Exit**.
 - 🎨 **Appearance** (next to the name): theme (Auto, Black, Synthwave, Forest, Sunset, Light), sidebar left/right, action bar top/bottom, log bottom/right/hidden, panel columns and panel order. Choices are stored in a browser cookie.
 - **Shortcuts**: `/` search, `N` new system, `K` resource monitor.
@@ -287,7 +291,7 @@ The window has three parts: a sidebar with your systems, the details of the sele
 - **File sharing**: drag files onto the panel to send them to the guest; files the guest places in the shared folder can be downloaded.
 - **Tools**: clone, back up, show logs, open the storage folder, update the image, clean up ISO files, delete the system.
 
-Operations that take a long time (installs, clones, backups) run one at a time; the interface shows a spinner and refuses to start a second one until the first finishes.
+Each account runs one long operation (install, clone, backup) at a time; other accounts are not blocked, except during setup or uninstall.
 
 ## Using the terminal menu
 
@@ -298,13 +302,40 @@ Everything the GUI does is also available from the numbered menu:
 | **[1] System** | Install new, settings, clone, info, delete |
 | **[2] Power** | Start, shut down, restart, pause, resume, force shut down, shut down all |
 | **[3] Files** | Send to or receive from the shared folder, open it, how to mount it in the guest |
-| **[4] Backup** | Create a backup, restore from a backup |
+| **[4] Backup** | Create a backup, restore from a backup, automatic backup settings |
 | **[5] Tools** | Open in browser, logs, resource usage, open storage folder, update image, clean up installation files, delete UI logos |
-| **[6] Completely uninstall ZeroVM** | Removes everything (asks you to type `YES`) |
-| **[7] Snapshot** | Take, revert, delete |
-| **[8] Language** | Switch between Türkçe and English |
+| **[6] Snapshot** | Take, revert, delete |
+| **[7] Language** | Switch between Türkçe and English |
+| **[8] Account** | Change display name, username or password, switch account or sign out. The administrator can also create, delete and reset accounts. Passwords need 12+ characters with upper and lower case, a digit and a symbol |
+| **[9] Completely uninstall ZeroVM** | Administrator only. Removes everything (asks you to type `YES`) |
 
 Prompts show defaults in brackets; press Enter to accept them. Yes/no questions accept `y` or `n` (the Turkish `e` / `h` and `EVET` also work). When you start a system, the terminal asks how to connect: browser (noVNC) or local VNC / RDP, and *Normal* or *Safe Mode* for iOS.
+
+## Accounts and sign-in
+
+The web panel and the terminal menu share the same accounts, and both ask for a username and password.
+
+- **First account:** the browser asks for the access key printed by the server; the terminal simply asks you to create it. After that only the administrator (the first account) can add, delete or reset accounts.
+- **Passwords:** 12 to 128 characters with upper and lower case, a digit and a symbol. Repeated wrong attempts are slowed down.
+- **Separation:** each account sees only its own systems, backups, activity and live log, and runs its own long task. Deleting an account moves its systems and backups to the administrator.
+- **Shared by everyone:** the computer's resources, Docker, the interface language and app settings.
+- **Scripts:** set `ZEROVM_USER` and `ZEROVM_PASSWORD`.
+- **Forgotten password:** `python3 zerovm_gui.py --reset-accounts` removes all accounts.
+
+**HTTPS:** the panel uses a self-signed certificate created with OpenSSL (your browser warns once). Use `--ssl-cert` / `--ssl-key` for your own, or `--http` only behind a TLS proxy or SSH tunnel.
+
+## Activity log
+
+Sign-ins, account changes and system actions are recorded per account in `<data folder>/activity/<user>.jsonl`. Read your own log from **Tools → Activity log and auto backup** (web) or **Tools → Activity log** (terminal). Passwords are never written.
+
+## Automatic backup
+
+Off by default. Each account chooses an interval (1–720 hours) and how many copies to keep per system (1–30).
+
+- Only powered-off systems are backed up; a running one is tried again later.
+- Older **automatic** copies are removed after a new one succeeds. Manual backups are never removed.
+- It runs while the web panel is open. Otherwise schedule `python3 zerovm.py --auto-backup` (cron / Task Scheduler) with the two environment variables above.
+- Disk images are large; check free space before choosing many copies.
 
 ## How it works
 
@@ -393,6 +424,8 @@ Everything ZeroVM stores lives in one folder, `~/ZeroVM` by default:
 ├── shared/         one folder per system, shared with the guest
 ├── snapshots/      one folder per system, one subfolder per snapshot
 ├── backups/        .tar backups
+├── activity/       per-account activity logs
+├── web-cert.pem    self-signed HTTPS certificate (with web-key.pem)
 ├── icons/          OS logos (.svg / .png / .webp / .jpg)
 ├── tools/          local iOS VM backends (vphone, qemu-ios) and their downloads
 ├── registry.json   which system lives where
@@ -400,6 +433,8 @@ Everything ZeroVM stores lives in one folder, `~/ZeroVM` by default:
 ├── .welcome_done   marker: welcome wizard completed
 └── .env_ready      marker: environment setup finished
 ```
+
+Accounts are stored outside this folder, in `~/.zerovm_accounts.json` (salted password hashes). A full uninstall does not remove that file.
 
 Each system's `config.json` holds its hardware settings, ports, label, notes and image. ZeroVM writes `registry.json` atomically, and if it ever finds the file corrupt it renames it to `registry.json.bozuk-<timestamp>` instead of overwriting it.
 
@@ -473,7 +508,7 @@ Existing files are never replaced by the downloader. **Delete logos** (GUI) or *
 
 ## Language
 
-ZeroVM starts in **English**. Pick **Türkçe** in the sidebar selector (GUI) or in menu **[8] Dil / Language** (terminal) to switch. The choice is saved in `~/ZeroVM/settings.json` and used by both front ends from then on. The GUI reloads itself after switching. On the very first terminal launch you are asked to choose a language before anything else.
+ZeroVM starts in **English**. Pick **Türkçe** in the sidebar selector (GUI) or in menu **[7] Language** (terminal) to switch. The choice is saved in `~/ZeroVM/settings.json` and used by both front ends from then on. The GUI reloads itself after switching. On the very first terminal launch you are asked to choose a language before anything else.
 
 Output produced by Docker, QEMU and the guest systems themselves is not translated.
 
@@ -484,14 +519,14 @@ Output produced by Docker, QEMU and the guest systems themselves is not translat
 | Data folder | Set the `ZEROVM_HOME` environment variable, e.g. `ZEROVM_HOME=/data/zerovm python3 zerovm_gui.py`, or pick it in the Welcome wizard / **Settings** |
 | App defaults (RAM, CPU, base port) | **Settings** in the GUI (`settings.json`) |
 | Per-system hardware, ports, notes, name, QEMU devices | **Settings** in the GUI, or System → Settings in the terminal menu |
-| Language | Sidebar selector / menu [8] |
+| Language | Sidebar selector / menu [7] |
 
 Setting rules: RAM and CPU cannot exceed what your computer has; disks can only grow (up to 2048 GB); ports must be 1024–65535; port forwards use `host:guest` pairs. A system that is already running keeps its old settings until it is shut down and started again (**Restart** does both).
 
 ## Security notes
 
-- The web interface listens on `127.0.0.1` on a random port and requires a one-time secret token that is part of the URL ZeroVM opens. Requests without the token or with a different `Host` header are rejected, so other websites in your browser cannot send commands to it.
-- Do not share the URL: anyone with it, on your computer, can control your systems.
+- The web interface listens on `127.0.0.1` unless you pass `--host`, uses HTTPS and requires sign-in. Requests with a different `Host` header are rejected, and changes need the session's `X-Token`.
+- Do not share the access key or your password. On a LAN, anyone who can reach the panel sees the sign-in page.
 - Virtual machine consoles are published on `127.0.0.1` only. Port forwards you add are also bound to `127.0.0.1`; expose them to your network yourself only if you understand the consequences.
 - The default RDP account of the Windows images (`Docker` / `admin`) is meant for local use. Do not expose RDP to a network without changing it.
 - On Windows hosts ZeroVM stores the RDP credentials in the Windows Credential Manager (`cmdkey`) so `mstsc` can connect without a prompt; the full uninstall removes that entry.
@@ -502,7 +537,7 @@ Setting rules: RAM and CPU cannot exceed what your computer has; disks can only 
 
 - **Delete system** removes one system, its snapshots and its Docker container (if present), including native runtime files (`qemu.pid`, `ws.pid`, `qmp.sock`, `native.args.json`, `qemu.log`, `ws.log`).
 - **Delete logos** removes only `~/ZeroVM/icons`.
-- **Uninstall completely** (GUI sidebar, or terminal menu [6]) removes all ZeroVM containers and Docker images, every system disk (including custom locations) and native runtime files, shared files, snapshots, backups, logos, settings, the registry, the stored RDP credential and leftover folders from older versions. The terminal asks you to type `YES`; the GUI asks for confirmation.
+- **Uninstall completely** (GUI sidebar, or terminal menu [9]) removes all ZeroVM containers and Docker images, every system disk (including custom locations) and native runtime files, shared files, snapshots, backups, logos, settings, the registry, the stored RDP credential and leftover folders from older versions. The terminal asks you to type `YES`; the GUI asks for confirmation.
   - If Docker is not running the files are still deleted; containers and images are skipped.
   - Files created by Docker as root are removed through a temporary container when your user cannot delete them.
   - Files in `~/ZeroVM` that ZeroVM did not create are left alone and the folder is kept.
@@ -558,14 +593,15 @@ zerovm_gui.py   web interface: HTTP server and single-page UI embedded as PAGE
 
 Shared behaviour (such as `OS_CATALOG`, `QEMU_HW_FIELDS`, or launchers) lives in a single place in `zerovm_core.py`, while `zerovm.py` and `zerovm_gui.py` depend on it.
 
-**Web server API** (all requests need the token via the `X-Token` header or the `token` query parameter)
+**Web server API** (sign-in uses a session cookie; `POST` requests also need the `X-Token` header)
 
 | Request | Purpose |
 | --- | --- |
 | `GET /` | The single-page interface |
 | `GET /api/state` | Systems, catalog, backups, busy flag, progress, log, logo list, QEMU hardware options |
 | `GET /api/stats` | Per-container CPU / memory and data disk usage |
-| `POST /api/action` | `{action, id, data}`: create, web, rdp, stop, kill, pause, unpause, restart, delete, clone, snap_take, snap_restore, snap_delete, settings, save_app_settings, welcome_install, refresh_welcome, pick_home, reboot_pc, clear_log, backup, restore, logs, stats, update, cleanup, open_shared, open_storage, open_backups, open_home, open_icons, fetch_icons, delete_icons, set_lang, setup, uninstall, quit |
+| `GET /api/activity` | Your activity log and auto backup settings |
+| `POST /api/action` | `{action, id, data}`: create, web, rdp, stop, kill, pause, unpause, restart, delete, clone, snap_take, snap_restore, snap_delete, settings, save_app_settings, welcome_install, refresh_welcome, pick_home, reboot_pc, clear_log, backup, restore, logs, stats, update, cleanup, open_shared, open_storage, open_backups, open_home, open_icons, fetch_icons, delete_icons, set_lang, setup, uninstall, quit, auto_backup |
 | `POST /upload?id=&name=` | Upload a file into a system's shared folder |
 | `GET /download?id=&name=` | Download a file from a system's shared folder |
 | `GET /icon?key=` | Serve a logo |
@@ -632,6 +668,9 @@ Aynı veri klasörünü paylaşan **üç dosyadan** (`zerovm_core.py`, `zerovm.p
 - [Sunucu ve homelab kurulumu](#sunucu-ve-homelab-kurulumu)
 - [Web arayüzünü kullanma](#web-arayüzünü-kullanma)
 - [Terminal menüsünü kullanma](#terminal-menüsünü-kullanma)
+- [Hesaplar ve giriş](#hesaplar-ve-giriş)
+- [İşlem kaydı](#işlem-kaydı)
+- [Otomatik yedek](#otomatik-yedek)
 - [Nasıl çalışır](#nasıl-çalışır)
 - [Gelişmiş QEMU donanımı](#gelişmiş-qemu-donanımı)
 - [Android ve iOS notları](#android-ve-ios-notları)
@@ -801,7 +840,7 @@ sudo ./install.sh --with-service --port 8090
 
 ## Sunucu ve homelab kurulumu
 
-ZeroVM, Linux üzerinde `DISPLAY` veya `WAYLAND_DISPLAY` bulunmadığında (ya da `ZEROVM_HEADLESS=1` / `--headless` kullanıldığında) otomatik olarak **başsız (headless / TTY) moda** geçer: X11/GUI paketlerini (`freerdp*-x11`, `xterm`) kurmaz, SSH oturumunda tarayıcı veya `xdg-open` açmaya çalışmaz, yeni sanal makinelerde varsayılan olarak LAN erişimini seçer ve bağlantı adreslerini doğrudan terminale yazar.
+ZeroVM, Linux üzerinde `DISPLAY` veya `WAYLAND_DISPLAY` bulunmadığında (ya da `ZEROVM_HEADLESS=1` / `--headless` kullanıldığında) otomatik olarak **başsız (headless / TTY) moda** geçer: X11/GUI paketlerini (`freerdp*-x11`, `xterm`) kurmaz, SSH oturumunda tarayıcı veya `xdg-open` açmaya çalışmaz, LAN/Localhost sorusunda varsayılan olarak LAN'ı seçer ve bağlantı adreslerini doğrudan terminale yazar.
 
 ### Ubuntu Server / Homelab ve Termux otomatik kurulum (`install.sh`)
 
@@ -841,13 +880,14 @@ zerovm --setup --yes              # Etkileşimsiz bağımlılık kontrolü ve ku
 zerovm --web --lan --port 8090    # Web arayüzünü LAN / başka ağdan erişime açar
 zerovm --web --local --port 8090  # Web arayüzünü yalnızca localhost'ta başlatır (SSH tüneli için)
 zerovm --web-url                  # Aktif systemd Web GUI durumunu ve adreslerini gösterir
+zerovm --auto-backup              # Giriş yapan hesap için zamanı gelen otomatik yedekleri alır
 zerovm --uninstall                # ZeroVM'i tamamen kaldırır (onay ister; -y ile onaysız)
 ```
 
 ### Headless Web Paneli, HTTPS ve Kaldırma
 
-- **LAN modu (homelab):** Headless ortamda `--host` verilmezse otomatik olarak `0.0.0.0` dinlenir (`zerovm-web --port 8090 --no-browser`). `--token` / `ZEROVM_WEB_TOKEN` verilmediğinde kalıcı `web_token` değeri `settings.json` içinde saklanır.
-- **İsteğe bağlı HTTPS:** `--ssl-cert <cert.pem> --ssl-key <key.pem>` (veya `ZEROVM_SSL_CERT` / `ZEROVM_SSL_KEY`) ile panel HTTPS üzerinden sunulabilir.
+- **LAN modu (homelab):** `--host 0.0.0.0` verilmedikçe (veya `ZEROVM_WEB_HOST` ayarlanmadıkça) panel yalnızca `127.0.0.1` dinler. `--token` / `ZEROVM_WEB_TOKEN` verilmediğinde kalıcı `web_token` değeri `settings.json` içinde saklanır.
+- **Varsayılan HTTPS:** Panel, OpenSSL ile otomatik oluşturulan kendinden imzalı sertifika üzerinden HTTPS ile sunulur. Kendi sertifikanız için `--ssl-cert <cert.pem> --ssl-key <key.pem>` (veya `ZEROVM_SSL_CERT` / `ZEROVM_SSL_KEY`), yalnızca bir TLS ters vekili veya SSH tüneli arkasındaysanız `--http` kullanın.
 - **Yalnızca Localhost + SSH tüneli:** `--host 127.0.0.1` (ve VM'lerde `--local`) kullanıp kendi bilgisayarınızdan port yönlendirmesi yapabilirsiniz:
   ```bash
   ssh -L 8090:127.0.0.1:8090 -L 8006:127.0.0.1:8006 <kullanici>@<sunucu-ip>
@@ -866,7 +906,7 @@ Pencerenin üç bölümü vardır: sistemlerinizin listelendiği kenar çubuğu,
 - **Yeni sistem**: katalogdan ya da özel bir ISO bağlantısından sistem oluşturur.
 - Arama kutusu ve kurulu sistemlerin listesi; her birinin durum noktası vardır (çalışıyor, duraklatıldı, kapalı).
 - **Yedekten geri yükle**: yedekler klasörünüzden bir `.tar` yedeği seçip geri yükler.
-- **Araçlar** (açılır bölüm): ZeroVM klasörü, Logoları indir, Logo klasörü, Logoları sil, Kaynak izleme.
+- **Araçlar** (açılır bölüm): ZeroVM klasörü, Logoları indir, Logo klasörü, Logoları sil, Kaynak izleme (yönetici), İşlem kaydı ve otomatik yedek.
 - **Ayarlar**, **Tamamen kaldır**, **Çıkış**.
 - 🎨 **Görünüm** (adın yanında): tema (Otomatik, Siyah, Synthwave, Orman, Gün batımı, Açık), kenar çubuğu solda/sağda, düğme çubuğu üstte/altta, günlük altta/sağda/gizli, panel sütunu ve panel sırası. Seçimler tarayıcı çerezinde saklanır.
 - **Kısayollar**: `/` ara, `N` yeni sistem, `K` kaynak izleme.
@@ -880,7 +920,7 @@ Pencerenin üç bölümü vardır: sistemlerinizin listelendiği kenar çubuğu,
 - **Dosya paylaşımı**: dosyaları panele sürükleyerek sanal sisteme gönderirsiniz; sistemin içinden paylaşım klasörüne koyduğunuz dosyaları indirebilirsiniz.
 - **Araçlar**: klonla, yedek al, günlükleri göster, depolama klasörünü aç, imajı güncelle, ISO dosyalarını temizle, sistemi sil.
 
-Uzun süren işlemler (kurulum, klonlama, yedekleme) tek tek çalışır; arayüz bir dönen simge gösterir ve ilki bitmeden ikincisine izin vermez.
+Her hesap aynı anda tek uzun işlem (kurulum, klonlama, yedekleme) yürütür; ortam kurulumu ve kaldırma dışında diğer hesaplar beklemez.
 
 ## Terminal menüsünü kullanma
 
@@ -891,13 +931,40 @@ GUI'nin yaptığı her şey numaralı menüden de yapılabilir:
 | **[1] Sistem** | Yeni kur, ayarlar, klonla, bilgi, sil |
 | **[2] Güç** | Başlat, kapat, yeniden başlat, duraklat, devam ettir, zorla kapat, tümünü kapat |
 | **[3] Dosya** | Paylaşım klasörüne gönder veya oradan al, klasörü aç, sanal sistemde nasıl bağlanacağı |
-| **[4] Yedek** | Yedek al, yedekten yükle |
-| **[5] Araçlar** | Tarayıcıda aç, günlükler, kaynak kullanımı, depolama klasörünü aç, imajı güncelle, kurulum dosyalarını temizle, arayüz logolarını sil |
-| **[6] ZeroVM'i Tamamen Kaldır** | Her şeyi siler (`EVET` yazmanızı ister) |
-| **[7] Anlık Görüntü** | Al, geri dön, sil |
-| **[8] Dil / Language** | Türkçe ile English arasında geçiş |
+| **[4] Yedek** | Yedek al, yedekten yükle, otomatik yedek ayarı |
+| **[5] Araçlar** | Tarayıcıda aç, günlükler, kaynak kullanımı, depolama klasörünü aç, imajı güncelle, kurulum dosyalarını temizle, arayüz logolarını sil, işlem kaydı |
+| **[6] Anlık Görüntü** | Al, geri dön, sil |
+| **[7] Dil / Language** | Türkçe ile English arasında geçiş |
+| **[8] Hesap** | Görünen adı, kullanıcı adını veya parolayı değiştir, hesap değiştir ya da çıkış yap. Yönetici ayrıca hesap açar, siler ve parola sıfırlar. Parola en az 12 karakter olmalı; büyük ve küçük harf, rakam ve sembol içermeli |
+| **[9] ZeroVM'i Tamamen Kaldır** | Yalnızca yönetici. Her şeyi siler (`EVET` yazmanızı ister) |
 
 Sorularda varsayılan değerler köşeli parantez içinde gösterilir; kabul etmek için Enter'a basın. Evet/hayır sorularında hem `e` / `h` hem de `y` / `n` kabul edilir (`EVET` ve `YES` de çalışır). Bir sistemi başlatırken terminal bağlantı yöntemini sorar: tarayıcı (noVNC) ya da yerel VNC / RDP; iOS için *Normal* veya *Güvenli Mod*.
+
+## Hesaplar ve giriş
+
+Web paneli ve terminal menüsü aynı hesapları kullanır; ikisi de kullanıcı adı ve parola ister.
+
+- **İlk hesap:** tarayıcı, sunucunun yazdırdığı erişim anahtarını ister; terminal doğrudan hesap oluşturmanızı ister. Sonrasında yalnızca yönetici (ilk hesap) hesap açabilir, silebilir ve parola sıfırlayabilir.
+- **Parola:** 12-128 karakter; büyük ve küçük harf, rakam ve sembol. Art arda yanlış denemeler yavaşlatılır.
+- **Ayrım:** her hesap yalnızca kendi sistemlerini, yedeklerini, işlem kaydını ve canlı günlüğünü görür, kendi uzun işlemini yürütür. Silinen hesabın sistemleri ve yedekleri yöneticiye geçer.
+- **Ortak olanlar:** bilgisayarın kaynakları, Docker, arayüz dili ve uygulama ayarları.
+- **Betikler:** `ZEROVM_USER` ve `ZEROVM_PASSWORD` ayarlayın.
+- **Unutulan parola:** `python3 zerovm_gui.py --reset-accounts` tüm hesapları siler.
+
+**HTTPS:** panel OpenSSL ile üretilen kendinden imzalı bir sertifika kullanır (tarayıcı bir kez uyarır). Kendi sertifikanız için `--ssl-cert` / `--ssl-key`, yalnızca TLS vekili ya da SSH tüneli arkasında `--http` kullanın.
+
+## İşlem kaydı
+
+Girişler, hesap değişiklikleri ve sistem işlemleri hesap başına `<veri klasörü>/activity/<kullanıcı>.jsonl` dosyasına yazılır. Kendi kaydınızı **Araçlar → İşlem kaydı ve otomatik yedek** (web) ya da **Araçlar → İşlem Kaydı** (terminal) ile okursunuz. Parolalar yazılmaz.
+
+## Otomatik yedek
+
+Varsayılan olarak kapalıdır. Her hesap bir aralık (1-720 saat) ve sistem başına saklanacak kopya sayısı (1-30) seçer.
+
+- Yalnızca kapalı sistemler yedeklenir; açık olan daha sonra yeniden denenir.
+- Eski **otomatik** kopyalar, yenisi başarıyla alındıktan sonra silinir. Elle alınan yedekler silinmez.
+- Web paneli açıkken çalışır. Değilse yukarıdaki iki ortam değişkeniyle `python3 zerovm.py --auto-backup` komutunu zamanlayın (cron / Görev Zamanlayıcı).
+- Disk imajları büyüktür; çok kopya seçmeden önce boş alanı kontrol edin.
 
 ## Nasıl çalışır
 
@@ -986,6 +1053,8 @@ ZeroVM'in sakladığı her şey tek klasörde durur; varsayılan olarak `~/ZeroV
 ├── shared/         her sistem için bir klasör, sanal sistemle paylaşılır
 ├── snapshots/      her sistem için bir klasör, her anlık görüntü için bir alt klasör
 ├── backups/        .tar yedekleri
+├── activity/       hesap başına işlem kayıtları
+├── web-cert.pem    kendinden imzalı HTTPS sertifikası (web-key.pem ile)
 ├── icons/          işletim sistemi logoları (.svg / .png / .webp / .jpg)
 ├── tools/          yerel iOS VM araçları (vphone, qemu-ios) ve indirmeleri
 ├── registry.json   hangi sistemin nerede olduğu
@@ -993,6 +1062,8 @@ ZeroVM'in sakladığı her şey tek klasörde durur; varsayılan olarak `~/ZeroV
 ├── .welcome_done   işaret: karşılama sihirbazı tamamlandı
 └── .env_ready      işaret: ortam kurulumu tamamlandı
 ```
+
+Hesaplar bu klasörün dışında, `~/.zerovm_accounts.json` dosyasında tutulur (tuzlanmış parola özetleri). Tam kaldırma bu dosyayı silmez.
 
 Her sistemin `config.json` dosyası donanım ayarlarını, portlarını, adını, notunu ve imajını tutar. ZeroVM `registry.json` dosyasını atomik olarak yazar; dosyayı bozuk bulursa üzerine yazmak yerine `registry.json.bozuk-<zaman damgası>` adıyla yedekler.
 
@@ -1066,7 +1137,7 @@ Logo anahtarları: `macos`, `windows`, `ubuntu`, `ubuntus`, `kubuntu`, `xubuntu`
 
 ## Dil
 
-ZeroVM **İngilizce** açılır. **Türkçe**'yi kenar çubuğundaki seçiciden (GUI) ya da **[8] Dil / Language** menüsünden (terminal) seçebilirsiniz. Seçim `~/ZeroVM/settings.json` dosyasına kaydedilir ve bundan sonra iki arayüz de onu kullanır. GUI dili değiştirince kendini yeniler. Terminalin ilk açılışında başka hiçbir şeyden önce dil sorulur.
+ZeroVM **İngilizce** açılır. **Türkçe**'yi kenar çubuğundaki seçiciden (GUI) ya da **[7] Dil** menüsünden (terminal) seçebilirsiniz. Seçim `~/ZeroVM/settings.json` dosyasına kaydedilir ve bundan sonra iki arayüz de onu kullanır. GUI dili değiştirince kendini yeniler. Terminalin ilk açılışında başka hiçbir şeyden önce dil sorulur.
 
 Docker, QEMU ve sanal sistemlerin kendi çıktıları çevrilmez.
 
@@ -1077,14 +1148,14 @@ Docker, QEMU ve sanal sistemlerin kendi çıktıları çevrilmez.
 | Veri klasörü | `ZEROVM_HOME` ortam değişkenini ayarlayın, örn. `ZEROVM_HOME=/data/zerovm python3 zerovm_gui.py`; ya da Karşılama sihirbazından / **Ayarlar**'dan seçin |
 | Uygulama varsayılanları (RAM, CPU, temel port) | GUI'de **Ayarlar** (`settings.json`) |
 | Sistem başına donanım, port, not, ad, QEMU aygıtları | GUI'de **Ayarlar** ya da terminal menüsünde Sistem → Ayarlar |
-| Dil | Kenar çubuğu seçicisi / menü [8] |
+| Dil | Kenar çubuğu seçicisi / menü [7] |
 
 Ayar kuralları: RAM ve CPU bilgisayarınızdakini aşamaz; diskler yalnızca büyüyebilir (en fazla 2048 GB); portlar 1024–65535 arasında olmalı; port yönlendirmeleri `ana:konuk` çiftleridir. Çalışmakta olan bir sistem, kapatılıp yeniden başlatılana kadar eski ayarlarını korur (**Yeniden başlat** ikisini de yapar).
 
 ## Güvenlik notları
 
-- Web arayüzü `127.0.0.1` üzerinde rastgele bir portta dinler ve ZeroVM'in açtığı adresin içindeki tek seferlik gizli bir anahtarı ister. Anahtarı olmayan veya farklı bir `Host` başlığı taşıyan istekler reddedilir; böylece tarayıcınızdaki diğer web siteleri ona komut gönderemez.
-- Adresi paylaşmayın: bilgisayarınızdaki herkes onunla sistemlerinizi yönetebilir.
+- Web arayüzü `--host` verilmedikçe `127.0.0.1` dinler, HTTPS kullanır ve giriş ister. Farklı `Host` başlığı taşıyan istekler reddedilir; değişiklikler oturumun `X-Token` değerini gerektirir.
+- Erişim anahtarını ve parolanızı paylaşmayın. Yerel ağda panele ulaşabilen herkes giriş sayfasını görür.
 - Sanal makine konsolları yalnızca `127.0.0.1` üzerinde yayınlanır. Eklediğiniz port yönlendirmeleri de `127.0.0.1`'e bağlanır; bunları ağınıza açmayı yalnızca sonuçlarını biliyorsanız kendiniz yapın.
 - Windows imajlarındaki varsayılan RDP hesabı (`Docker` / `admin`) yerel kullanım içindir. Değiştirmeden RDP'yi bir ağa açmayın.
 - Windows ana sistemlerde `mstsc` soru sormadan bağlanabilsin diye RDP bilgileri Windows Kimlik Bilgisi Yöneticisi'ne (`cmdkey`) kaydedilir; tam kaldırma bu kaydı siler.
@@ -1095,7 +1166,7 @@ Ayar kuralları: RAM ve CPU bilgisayarınızdakini aşamaz; diskler yalnızca b�
 
 - **Sistemi sil** tek bir sistemi, anlık görüntülerini ve varsa Docker konteynerini siler; yerel çalıştırmanın çalışma dosyalarını (`qemu.pid`, `ws.pid`, `qmp.sock`, `native.args.json`, `qemu.log`, `ws.log`) da kaldırır.
 - **Logoları sil** yalnızca `~/ZeroVM/icons` klasörünü siler.
-- **Tamamen kaldır** (GUI kenar çubuğu ya da terminal menüsü [6]) tüm ZeroVM konteynerlerini ve Docker imajlarını, her sistem diskini (özel konumlar dahil) ve yerel çalıştırma dosyalarını, paylaşılan dosyaları, anlık görüntüleri, yedekleri, logoları, ayarları, kayıt dosyasını, saklanan RDP kimlik bilgisini ve eski sürümlerden kalan klasörleri siler. Terminal `EVET` yazmanızı, GUI onay vermenizi ister.
+- **Tamamen kaldır** (GUI kenar çubuğu ya da terminal menüsü [9]) tüm ZeroVM konteynerlerini ve Docker imajlarını, her sistem diskini (özel konumlar dahil) ve yerel çalıştırma dosyalarını, paylaşılan dosyaları, anlık görüntüleri, yedekleri, logoları, ayarları, kayıt dosyasını, saklanan RDP kimlik bilgisini ve eski sürümlerden kalan klasörleri siler. Terminal `EVET` yazmanızı, GUI onay vermenizi ister.
   - Docker çalışmıyorsa dosyalar yine silinir; konteyner ve imajlar atlanır.
   - Docker'ın root olarak oluşturduğu ve kullanıcınızın silemediği dosyalar geçici bir konteyner üzerinden silinir.
   - `~/ZeroVM` içinde ZeroVM'in oluşturmadığı dosyalar varsa onlara dokunulmaz ve klasör korunur.
@@ -1151,14 +1222,15 @@ zerovm_gui.py   web arayüzü: HTTP sunucusu ve PAGE olarak gömülü tek sayfal
 
 Ortak davranışlar (`OS_CATALOG`, `QEMU_HW_FIELDS`, başlatıcılar vb.) tek yerde `zerovm_core.py` içinde tutulur; `zerovm.py` ve `zerovm_gui.py` bu modüle bağımlıdır.
 
-**Web sunucusu API'si** (tüm isteklerde anahtar, `X-Token` başlığıyla ya da `token` sorgu parametresiyle gönderilmelidir)
+**Web sunucusu API'si** (giriş oturum çereziyle yapılır; `POST` istekleri ayrıca `X-Token` başlığı ister)
 
 | İstek | Amaç |
 | --- | --- |
 | `GET /` | Tek sayfalık arayüz |
 | `GET /api/state` | Sistemler, katalog, yedekler, meşgul bayrağı, ilerleme, günlük, logo listesi, QEMU donanım seçenekleri |
 | `GET /api/stats` | Konteyner başına CPU / bellek ve veri diski kullanımı |
-| `POST /api/action` | `{action, id, data}`: create, web, rdp, stop, kill, pause, unpause, restart, delete, clone, snap_take, snap_restore, snap_delete, settings, save_app_settings, welcome_install, refresh_welcome, pick_home, reboot_pc, clear_log, backup, restore, logs, stats, update, cleanup, open_shared, open_storage, open_backups, open_home, open_icons, fetch_icons, delete_icons, set_lang, setup, uninstall, quit |
+| `GET /api/activity` | İşlem kaydınız ve otomatik yedek ayarınız |
+| `POST /api/action` | `{action, id, data}`: create, web, rdp, stop, kill, pause, unpause, restart, delete, clone, snap_take, snap_restore, snap_delete, settings, save_app_settings, welcome_install, refresh_welcome, pick_home, reboot_pc, clear_log, backup, restore, logs, stats, update, cleanup, open_shared, open_storage, open_backups, open_home, open_icons, fetch_icons, delete_icons, set_lang, setup, uninstall, quit, auto_backup |
 | `POST /upload?id=&name=` | Bir sistemin paylaşım klasörüne dosya yükler |
 | `GET /download?id=&name=` | Bir sistemin paylaşım klasöründen dosya indirir |
 | `GET /icon?key=` | Bir logoyu sunar |
