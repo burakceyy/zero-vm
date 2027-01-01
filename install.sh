@@ -10,6 +10,7 @@ UNINSTALL=0
 PURGE=0
 AUTO_YES=0
 ZEROVM_HOME_CUSTOM=""
+ENGINE=""
 REPO_RAW="https://raw.githubusercontent.com/burakceyy/zero-vm/main"
 
 while [[ $# -gt 0 ]]; do
@@ -19,6 +20,7 @@ while [[ $# -gt 0 ]]; do
         --auto|-y|--yes) AUTO_YES=1; [[ "$WITH_SERVICE" == "ask" ]] && WITH_SERVICE="yes"; shift ;;
         --port)         WEB_PORT="${2:-8090}"; shift 2 ;;
         --dir)          INSTALL_DIR="${2:-/opt/zerovm}"; shift 2 ;;
+        --engine)       ENGINE="${2:-}"; shift 2 ;;
         --home)         ZEROVM_HOME_CUSTOM="${2:-}"; shift 2 ;;
         --uninstall)    UNINSTALL=1; shift ;;
         --purge)        PURGE=1; shift ;;
@@ -36,6 +38,7 @@ Options:
   --no-service       Skip systemd service installation
   --port <port>      Port for zerovm-web service (default: 8090)
   --dir <path>       Install directory (default: /opt/zerovm)
+  --engine <name>    docker (default, all systems), qemu (no Docker; BSD, Android, .iso) or both
   --home <path>      Data directory for VMs (ZEROVM_HOME)
   --uninstall        Remove ZeroVM binaries, aliases and systemd service
   --purge            With --uninstall, also remove all VMs, containers, images and data
@@ -48,6 +51,11 @@ EOF
             ;;
     esac
 done
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    echo "[!] install.sh supports Linux and Termux only. On macOS run: python3 zerovm.py"
+    exit 1
+fi
 
 IS_TERMUX=0
 if [[ -n "${TERMUX_VERSION:-}" || -d "/data/data/com.termux/files/usr" ]]; then
@@ -183,67 +191,151 @@ DISTRO="$(detect_distro)"
 echo "[*] Detected Linux distribution: $DISTRO"
 echo "[*] Target user: $TARGET_USER | Data dir: $ZEROVM_HOME_VAL"
 
-install_packages() {
+install_qemu_packages() {
+    local arm=0
+    [[ "$(uname -m)" == "aarch64" ]] && arm=1
     case "$DISTRO" in
-        ubuntu|debian|linuxmint|pop)
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update
-            apt-get install -y python3 curl ca-certificates docker.io qemu-kvm qemu-utils || \
-                apt-get install -y python3 curl ca-certificates docker.io qemu-system-x86 qemu-utils || \
-                apt-get install -y python3 curl ca-certificates docker.io qemu-utils || \
-                apt-get install -y python3 curl ca-certificates docker.io
+        ubuntu|debian|linuxmint|pop|raspbian)
+            if [[ "$arm" -eq 1 ]]; then
+                apt-get install -y qemu-system-arm qemu-efi-aarch64 qemu-utils
+            else
+                apt-get install -y qemu-system-x86 qemu-utils
+                apt-get install -y qemu-system-ppc qemu-system-misc || true
+            fi
+            apt-get install -y novnc websockify || echo "[!] noVNC/websockify not installed (VNC only)."
             ;;
         arch|manjaro|endeavouros|cachyos)
-            pacman -Sy --noconfirm python curl docker qemu-base
+            pacman -S --noconfirm --needed qemu-base
+            pacman -S --noconfirm --needed python-websockify || true
             ;;
         fedora|rhel|centos|rocky|almalinux)
-            dnf install -y python3 curl docker qemu-kvm qemu-img || dnf install -y python3 curl moby-engine qemu-kvm
+            dnf install -y qemu-kvm qemu-img
+            dnf install -y novnc python3-websockify || echo "[!] noVNC/websockify not installed (VNC only)."
             ;;
         opensuse*|sles)
-            zypper install -y python3 curl docker qemu-kvm
+            zypper install -y qemu-kvm qemu-tools
+            zypper install -y novnc python3-websockify || echo "[!] noVNC/websockify not installed (VNC only)."
             ;;
         alpine)
-            local qpkg="qemu-system-x86_64"
-            [[ "$(uname -m)" == "aarch64" ]] && qpkg="qemu-system-aarch64"
-            apk add --no-cache python3 curl docker "$qpkg" qemu-img
-            ;;
-        termux)
-            pkg update -y
-            pkg install -y python curl qemu-system-x86-64-headless qemu-system-aarch64-headless qemu-system-arm-headless qemu-utils
+            if [[ "$arm" -eq 1 ]]; then
+                apk add --no-cache qemu-system-aarch64 qemu-img
+            else
+                apk add --no-cache qemu-system-x86_64 qemu-img
+            fi
+            apk add --no-cache novnc websockify || echo "[!] noVNC/websockify not installed (VNC only)."
             ;;
         *)
-            echo "[!] Unsupported distro '$DISTRO' for auto-install. Ensure python3 and docker are installed."
+            echo "[!] Unsupported distro '$DISTRO' for auto-install. Ensure qemu-system and qemu-img are installed."
             ;;
     esac
 }
 
-echo "[*] Installing headless server dependencies (Python 3, Docker, QEMU/KVM)..."
+# docker.io conflicts with Docker's own packages (docker-ce), so only install it when Docker is missing.
+install_packages() {
+    local docker_pkg=""
+    case "$DISTRO" in
+        ubuntu|debian|linuxmint|pop|raspbian)
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y python3 curl ca-certificates
+            [[ "$ENGINE" != "qemu" ]] && ! command -v docker >/dev/null 2>&1 && docker_pkg="docker.io"
+            ;;
+        arch|manjaro|endeavouros|cachyos)
+            pacman -Sy --noconfirm --needed python curl
+            [[ "$ENGINE" != "qemu" ]] && ! command -v docker >/dev/null 2>&1 && docker_pkg="docker"
+            ;;
+        fedora|rhel|centos|rocky|almalinux)
+            dnf install -y python3 curl
+            [[ "$ENGINE" != "qemu" ]] && ! command -v docker >/dev/null 2>&1 && docker_pkg="moby-engine"
+            ;;
+        opensuse*|sles)
+            zypper install -y python3 curl
+            [[ "$ENGINE" != "qemu" ]] && ! command -v docker >/dev/null 2>&1 && docker_pkg="docker"
+            ;;
+        alpine)
+            apk add --no-cache python3 curl
+            [[ "$ENGINE" != "qemu" ]] && ! command -v docker >/dev/null 2>&1 && docker_pkg="docker"
+            ;;
+        termux)
+            pkg update -y
+            pkg install -y python curl qemu-system-x86-64-headless qemu-system-aarch64-headless qemu-system-arm-headless qemu-utils
+            return
+            ;;
+        *)
+            echo "[!] Unsupported distro '$DISTRO' for auto-install. Ensure python3 is installed."
+            ;;
+    esac
+    if [[ -n "$docker_pkg" ]]; then
+        case "$DISTRO" in
+            ubuntu|debian|linuxmint|pop|raspbian) apt-get install -y "$docker_pkg" ;;
+            arch|manjaro|endeavouros|cachyos) pacman -S --noconfirm --needed "$docker_pkg" ;;
+            fedora|rhel|centos|rocky|almalinux) dnf install -y "$docker_pkg" ;;
+            opensuse*|sles) zypper install -y "$docker_pkg" ;;
+            alpine) apk add --no-cache "$docker_pkg" ;;
+        esac
+    fi
+    if [[ "$ENGINE" != "docker" ]]; then
+        install_qemu_packages
+    fi
+}
+
+if [[ "$IS_TERMUX" -eq 1 ]]; then
+    ENGINE="qemu"
+elif [[ -z "$ENGINE" ]]; then
+    ENGINE="docker"
+    # Also asks under "curl ... | sudo bash", where stdin is the script itself.
+    if [[ "$AUTO_YES" -eq 0 ]] && { : </dev/tty; } 2>/dev/null; then
+        echo ""
+        echo "Sanallaştırma motoru / Virtualization engine:"
+        echo "  [1] Docker  (tüm sistemler / all systems, incl. Windows & macOS)"
+        echo "  [2] QEMU    (Docker gerekmez / no Docker: BSD, Android, .iso)"
+        echo "  [3] İkisi / Both"
+        read -r -p "[?] Seçim / Choice [1-3, default 1]: " ans </dev/tty || ans=""
+        case "$ans" in 2) ENGINE="qemu" ;; 3) ENGINE="both" ;; esac
+    fi
+fi
+if [[ "$ENGINE" != "docker" && "$ENGINE" != "qemu" && "$ENGINE" != "both" ]]; then
+    echo "[!] --engine must be 'docker', 'qemu' or 'both'."
+    exit 1
+fi
+
+echo "[*] Installing headless server dependencies (engine: $ENGINE)..."
 install_packages
 
 if ! command -v python3 >/dev/null 2>&1; then
     echo "[!] python3 not found. Aborting."
     exit 1
 fi
-if [[ "$IS_TERMUX" -eq 0 ]]; then
+if [[ "$IS_TERMUX" -eq 0 && "$ENGINE" != "qemu" ]]; then
     if ! command -v docker >/dev/null 2>&1; then
         echo "[!] docker not found. Aborting."
         exit 1
     fi
 
     echo "[*] Enabling and starting Docker..."
-    if command -v systemctl >/dev/null 2>&1; then
-        systemctl enable --now docker
+    # systemctl exists but fails on WSL / containers without a running systemd.
+    if [[ -d /run/systemd/system ]]; then
+        systemctl enable --now docker || echo "[!] Could not start Docker; start it manually."
     elif command -v rc-service >/dev/null 2>&1; then
         rc-update add docker default || true
         rc-service docker start || true
+    elif command -v service >/dev/null 2>&1; then
+        service docker start || echo "[!] Could not start Docker; start it manually."
+    else
+        echo "[!] No service manager found; start dockerd manually."
     fi
 
     if [[ "$TARGET_USER" != "root" ]]; then
         usermod -aG docker "$TARGET_USER" 2>/dev/null || true
-        if getent group kvm >/dev/null 2>&1; then
-            usermod -aG kvm "$TARGET_USER" 2>/dev/null || true
-        fi
     fi
+fi
+if [[ "$ENGINE" != "docker" ]] && { ! command -v qemu-img >/dev/null 2>&1 ||
+    { ! command -v qemu-system-x86_64 >/dev/null 2>&1 && ! command -v qemu-system-aarch64 >/dev/null 2>&1; }; }; then
+    echo "[!] QEMU emulator or qemu-img not found. Aborting."
+    exit 1
+fi
+if [[ "$IS_TERMUX" -eq 0 && "$TARGET_USER" != "root" ]] && getent group kvm >/dev/null 2>&1; then
+    usermod -aG kvm "$TARGET_USER" 2>/dev/null || true
 fi
 
 echo "[*] Installing ZeroVM files to $INSTALL_DIR..."
@@ -266,8 +358,21 @@ chmod 644 "$INSTALL_DIR/"*.py
 
 mkdir -p "$ZEROVM_HOME_VAL"
 touch "$ZEROVM_HOME_VAL/.env_ready"
+python3 - "$ZEROVM_HOME_VAL/settings.json" "$ENGINE" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        data = {}
+except (OSError, ValueError):
+    data = {}
+data["engine"] = sys.argv[2]
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=4)
+PY
 if [[ "$IS_TERMUX" -eq 0 && "$TARGET_USER" != "root" ]]; then
-    chown -R "$TARGET_USER:$TARGET_USER" "$ZEROVM_HOME_VAL"
+    chown -R "$TARGET_USER:" "$ZEROVM_HOME_VAL"
 fi
 
 cat > "$BIN_DIR/zerovm" <<EOF
@@ -289,6 +394,11 @@ fi
 exec python3 "$INSTALL_DIR/zerovm_gui.py" "\$@"
 EOF
 chmod 755 "$BIN_DIR/zerovm-web"
+
+if [[ "$WITH_SERVICE" != "no" && ! -d /run/systemd/system ]]; then
+    echo "[i] systemd is not running; skipping the web service. Start it with: zerovm-web"
+    WITH_SERVICE="no"
+fi
 
 if [[ "$WITH_SERVICE" == "ask" ]] && command -v systemctl >/dev/null 2>&1; then
     if [[ "$AUTO_YES" -eq 0 && -t 0 ]]; then
@@ -314,7 +424,7 @@ ZEROVM_WEB_PORT=$WEB_PORT
 ZEROVM_WEB_TOKEN=$TOKEN_VAL
 EOF
     chmod 600 /etc/zerovm/zerovm-web.env
-    [[ "$TARGET_USER" != "root" ]] && chown "$TARGET_USER:$TARGET_USER" /etc/zerovm/zerovm-web.env
+    [[ "$TARGET_USER" != "root" ]] && chown "$TARGET_USER:" /etc/zerovm/zerovm-web.env
 
     PYTHON_BIN="$(command -v python3)"
     cat > /etc/systemd/system/zerovm-web.service <<EOF

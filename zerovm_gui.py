@@ -1,6 +1,8 @@
 """ZeroVM web arayüzü (zerovm_core modülüne bağımlıdır)."""
 import argparse
 import contextlib
+import functools
+import hashlib
 import http.server
 import json
 import os
@@ -15,6 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 import zerovm_core as core
 from zerovm_core import *
@@ -40,8 +43,18 @@ def stream(cmd):
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, errors="replace", creationflags=flags
     )
+    bar = progress_state()
+    lbl = " ".join(cmd[:2])
+    last_pct = -1
     for line in proc.stdout:
-        print(line, end="")
+        pct = core._update_stream_progress(line, lbl)
+        if pct is not None:
+            if pct != last_pct and (pct % 10 == 0 or pct == 100):
+                last_pct = pct
+                print(f"[*] [{core._fmt_bar(pct)}] {pct:3d}%")
+        elif line.strip() not in ("", "-", "\\", "|", "/"):
+            print(line, end="")
+    bar["active"] = False
     return proc.wait()
 
 
@@ -51,27 +64,52 @@ core.STREAM_FN = stream
 def setup_linux():
     distro = get_os_info()[1]
     if distro == "termux":
-        if not (shutil.which("qemu-system-aarch64") or shutil.which("qemu-system-x86_64")):
-            stream(["pkg", "update", "-y"])
-            stream(["pkg", "install", "-y", "qemu-system-x86-64-headless", "qemu-system-aarch64-headless", "qemu-system-arm-headless", "qemu-utils", "curl"])
+        if not ensure_termux_qemu():
+            _WELCOME_CACHE.clear()
+            return
         os.makedirs(core.HOME_DIR, exist_ok=True)
         with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
             f.write("ok")
         print(tr('[+] Termux kurulumu tamamlandı.'))
         return
     headless = is_headless()
-    if shutil.which("docker"):
-        install = "true"
-    elif distro in LINUX_PACKAGES:
-        install = LINUX_PACKAGES[distro]
-        if headless and distro in ("ubuntu", "debian"):
-            install = "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io qemu-kvm"
-        elif headless:
-            install = install.replace(" freerdp", "")
-    else:
-        print(tr("[!] {}: otomatik kurulum yok. Docker'ı dağıtımınızın belgelerine göre kurun.").format(distro))
+
+    def mark_ready():
+        already_ready = os.path.exists(core.ENV_READY_FLAG)
+        os.makedirs(core.HOME_DIR, exist_ok=True)
+        with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
+            f.write("ok")
+        _WELCOME_CACHE.clear()
+        print(tr('[+] Bağımlılıklar hazır.') if already_ready else tr('[+] İlk kurulum tamamlandı. Bir sonraki açılışta tekrar sorulmayacak.'))
+
+    need_qemu = uses_qemu() and not host_qemu_ready()
+    need_docker = uses_docker() and not (shutil.which("docker") and docker_running(docker_cmd()))
+    # Her şey zaten çalışıyorsa root gerektirmeden kurulumu tamamla.
+    if not need_qemu and not need_docker:
+        mark_ready()
         return
+    steps = []
+    if need_qemu:
+        script = linux_qemu_script(distro)
+        if not script:
+            print(tr('[!] QEMU kurulamadı.'))
+            return
+        steps.append(script)
+    if uses_docker() and not shutil.which("docker"):
+        if distro not in LINUX_PACKAGES:
+            print(tr("[!] {}: otomatik kurulum yok. Docker'ı dağıtımınızın belgelerine göre kurun.").format(distro))
+            return
+        package = LINUX_PACKAGES[distro]
+        if headless and distro in ("ubuntu", "debian"):
+            package = "apt-get update && apt-get install -y docker.io"
+        elif headless:
+            package = package.replace(" freerdp", "")
+        steps.append(package)
+    install = "export DEBIAN_FRONTEND=noninteractive\n" + "\n".join(steps)
     if not is_admin():
+        if not uses_docker() and host_qemu_ready() and not (shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0):
+            mark_ready()  # yalnızca web ekranı paketleri eksik; VNC ile kullanılabilir
+            return
         if is_headless() or not shutil.which("pkexec"):
             if shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
                 cmd_prefix = ["sudo", "-n"]
@@ -82,28 +120,53 @@ def setup_linux():
             cmd_prefix = ["pkexec"]
     else:
         cmd_prefix = []
+    docker_script = "" if not uses_docker() else """if [ -d /run/systemd/system ]; then systemctl enable --now docker
+elif command -v rc-service >/dev/null; then rc-update add docker default; rc-service docker start
+else service docker start; fi
+usermod -aG docker "$1"
+"""
     script = f"""set -e
 {install}
-if command -v systemctl >/dev/null; then systemctl enable --now docker
-else rc-update add docker default; rc-service docker start; fi
-usermod -aG docker "$1"
-if getent group kvm >/dev/null; then usermod -aG kvm "$1"; fi
+{docker_script}if getent group kvm >/dev/null; then usermod -aG kvm "$1"; fi
 """
     cmd = cmd_prefix + ["sh", "-c", script, "sh", getpass.getuser()]
-    if stream(cmd) == 0:
+    if stream(cmd) == 0 and (not need_qemu or host_qemu_ready()) and (not need_docker or shutil.which("docker")):
         os.makedirs(core.HOME_DIR, exist_ok=True)
         with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
             f.write("ok")
+        _WELCOME_CACHE.clear()
         print(tr("\n[+] Kurulum tamam. Grup izinleri için OTURUMU KAPATIP AÇIN, sonra ZeroVM'i yeniden başlatın."))
     else:
+        _WELCOME_CACHE.clear()
         print(tr('\n[!] Kurulum tamamlanamadı.'))
+
+
+def qemu_only_setup():
+    """True: iş bitti (yalnızca QEMU seçili)."""
+    ok = install_desktop_qemu() if uses_qemu() else True
+    if not ok:
+        _WELCOME_CACHE.clear()
+        return True
+    if uses_docker():
+        return False
+    if ok:
+        already_ready = os.path.exists(core.ENV_READY_FLAG)
+        os.makedirs(core.HOME_DIR, exist_ok=True)
+        with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
+            f.write("ok")
+        print(tr('[+] Bağımlılıklar hazır.') if already_ready else tr('[+] İlk kurulum tamamlandı. Bir sonraki açılışta tekrar sorulmayacak.'))
+    _WELCOME_CACHE.clear()
+    return True
 
 
 def setup_windows(rec_ram, rec_cpu):
     global _NEED_REBOOT
     _NEED_REBOOT = False
+    if qemu_only_setup():
+        return
+    already_ready = os.path.exists(core.ENV_READY_FLAG)
     _ensure_docker_in_path()
-    print(tr('[*] İlk kurulum: gerekli program ve bağımlılıklar kontrol ediliyor...'))
+    print(tr('[*] Bağımlılıklar kontrol ediliyor...') if already_ready else tr('[*] İlk kurulum: gerekli program ve bağımlılıklar kontrol ediliyor...'))
     config_changed = _ensure_wsl_nested_virtualization(rec_ram, rec_cpu)
     if config_changed:
         print(tr('[*] .wslconfig içine nestedVirtualization=true eklendi; WSL yeniden başlatılıyor...'))
@@ -136,26 +199,26 @@ def setup_windows(rec_ram, rec_cpu):
         if reboot_flag:
             need_reboot = True
         _ensure_docker_in_path()
-        if need_docker and not shutil.which("docker") and shutil.which("winget"):
-            stream(["winget", "install", "-e", "--id", "Docker.DockerDesktop",
-                    "--accept-package-agreements", "--accept-source-agreements"])
-            _ensure_docker_in_path()
+        if need_docker and not shutil.which("docker"):
+            _ensure_winget_windows()
+            if shutil.which("winget"):
+                stream(["winget", "install", "-e", "--id", "Docker.DockerDesktop",
+                        "--accept-package-agreements", "--accept-source-agreements"])
+                _ensure_docker_in_path()
         if not ok and need_docker and not shutil.which("docker"):
             print(tr('[!] Docker Desktop kurulamadı.'))
 
-    wsl_ok = False
     if _wsl_ready():
         if config_changed:
             subprocess.run(["wsl", "--shutdown"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(2)
-        distro = ensure_wsl_ubuntu()
-        wsl_ok = bool(distro) and ensure_wsl_qemu(distro)
+        pass  # WSL içine ayrıca Ubuntu/QEMU kurulmaz
     else:
         need_reboot = True
 
     exe = r"C:\Program Files\Docker\Docker\Docker Desktop.exe"
     docker_ok = False
-    if not need_reboot and os.path.exists(exe):
+    if not need_reboot and (os.path.exists(exe) or shutil.which("docker")):
         docker_ok = ensure_docker(["docker"], timeout=120)
         if not docker_ok and need_docker:
             need_reboot = True
@@ -171,7 +234,8 @@ def setup_windows(rec_ram, rec_cpu):
         print(tr('[+] Tüm bileşenler kuruldu! Etkinleşmesi için bilgisayarı şimdi BİR KEZ yeniden başlatın.'))
         return
 
-    if wsl_ok or docker_ok or shutil.which("docker"):
+    if docker_ok:
+        already_ready = os.path.exists(core.ENV_READY_FLAG)
         os.makedirs(core.HOME_DIR, exist_ok=True)
         with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
             f.write("ok")
@@ -181,26 +245,18 @@ def setup_windows(rec_ram, rec_cpu):
             except OSError:
                 pass
         _WELCOME_CACHE.clear()
-        print(tr('[+] İlk kurulum tamamlandı. Bir sonraki açılışta tekrar sorulmayacak.'))
+        print(tr('[+] Bağımlılıklar hazır.') if already_ready else tr('[+] İlk kurulum tamamlandı. Bir sonraki açılışta tekrar sorulmayacak.'))
 
 
 def setup_macos():
+    if qemu_only_setup():
+        return
     _ensure_docker_in_path()
     print(tr('[*] Tüm macOS bağımlılıkları kuruluyor (Homebrew, Docker, QEMU, FreeRDP)...'))
-    has_brew = _install_homebrew_macos()
+    has_brew = bool(shutil.which("brew"))
     if has_brew:
-        pkgs = []
-        if not shutil.which("qemu-system-x86_64") or not shutil.which("qemu-system-aarch64"):
-            pkgs.append("qemu")
-        if not shutil.which("websockify"):
-            pkgs.append("websockify")
-        if not native_novnc_dir():
-            pkgs.append("novnc")
         if not find_rdp_bin():
-            pkgs.append("freerdp")
-        if pkgs:
-            print(tr('[*] Homebrew üzerinden QEMU / noVNC / websockify kuruluyor...'))
-            stream(["brew", "install", *pkgs])
+            stream(["brew", "install", "freerdp"])
         if not shutil.which("docker") and not os.path.exists("/Applications/Docker.app"):
             print(tr('[*] Homebrew üzerinden Docker Desktop kuruluyor...'))
             stream(["brew", "install", "--cask", "docker"])
@@ -212,6 +268,7 @@ def setup_macos():
         print(tr("[!] macOS üzerinde Docker bulunamadı. Homebrew ile 'brew install --cask docker' çalıştırın veya Docker Desktop kurun."))
         return
     if ensure_docker(["docker"], timeout=120):
+        already_ready = os.path.exists(core.ENV_READY_FLAG)
         os.makedirs(core.HOME_DIR, exist_ok=True)
         with open(core.ENV_READY_FLAG, "w", encoding="utf-8") as f:
             f.write("ok")
@@ -225,7 +282,7 @@ def setup_macos():
             print(tr('[+] macOS Hypervisor.framework (HVF) AKTİF! kurulu sistemler için yerel QEMU yolunu kullanacak.'))
             if not check_docker_kvm(force=True):
                 print(tr('[i] Docker Desktop /dev/kvm sunmuyor; macOS kurulumu yavaş olabilir, sonraki başlatmalarda HVF kullanılır.'))
-        print(tr('[+] İlk kurulum tamamlandı. Bir sonraki açılışta tekrar sorulmayacak.'))
+        print(tr('[+] Bağımlılıklar hazır.') if already_ready else tr('[+] İlk kurulum tamamlandı. Bir sonraki açılışta tekrar sorulmayacak.'))
 
 
 def first_run_setup():
@@ -344,26 +401,37 @@ def ensure_docker(docker, timeout=180):
     return False
 
 
-PAGE = r"""<!doctype html><html lang="__LANG__"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>ZeroVM</title>
-<style>
-:root{color-scheme:dark light;--bg:#111317;--side:#16181d;--surf:#1a1d23;--hover:#22262d;--line:#2a2f38;--text:#e7e9ec;--mute:#8d95a1;--a:#6ea8fe;--a-ink:#0b1220;--ok:#43b581;--warn:#d9a441;--bad:#ea6a73;--mono:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace}
-@media(prefers-color-scheme:light){:root{--bg:#f6f7f9;--side:#eceef2;--surf:#fff;--hover:#e4e7ed;--line:#d8dce3;--text:#1b1e24;--mute:#68707d;--a:#2b6cdf;--a-ink:#fff;--ok:#1f9d63;--warn:#b7791f;--bad:#c93c47}}
+UI_BASE = r"""
+:root{color-scheme:dark;--bg:#0c1019;--side:#111620;--surf:#191f2a;--hover:#242d3e;--line:#ffffff16;--text:#f2f5fc;--mute:#a4aec1;--a:#99caff;--a-ink:#0b1a34;--ok:#57dbb2;--warn:#ffb385;--bad:#ff9191;--mono:"Cascadia Mono",Consolas,monospace;--display:"Segoe UI Variable Display","Segoe UI","Aptos",sans-serif;--body:"Segoe UI Variable Text","Segoe UI","Aptos",sans-serif;--accent:#346fe2;--shadow:0 10px 30px -18px #020611aa}
+@media(prefers-color-scheme:light){
+ :root{color-scheme:light;--bg:#f3f5f9;--side:#fff;--surf:#fff;--hover:#edf2fa;--line:#dce2ed;--text:#162033;--mute:#5c6980;--a:#245cce;--a-ink:#fff;--ok:#058458;--warn:#a06406;--bad:#c33443;--shadow:0 2px 4px #142b5106}
+}
+.mark{display:inline-block;width:32px;height:32px;flex:none;background:linear-gradient(150deg,#8ccfff,#3269fb 80%);clip-path:polygon(0 8%,100% 8%,100% 29%,39% 70%,100% 70%,100% 92%,0 92%,0 70%,61% 29%,0 29%)}
+""" + core._HORIZON_CSS + r"""
+"""
+
+HORIZON = core._HORIZON
+LANDSCAPE = core._LANDSCAPE
+
+PAGE = r"""<!doctype html><html lang="__LANG__"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>ZeroVM</title>""" + core.WEB_ICON + r"""
+<style>""" + UI_BASE + r"""
 *{box-sizing:border-box;margin:0}
-body{font:14px/1.45 "Segoe UI Variable Text","Segoe UI",-apple-system,"SF Pro Text",Inter,Roboto,"Helvetica Neue",sans-serif;background:var(--bg);color:var(--text);display:grid;grid-template-columns:264px 1fr;height:100vh;-webkit-font-smoothing:antialiased}
+body{font:14px/1.45 var(--body);background:var(--bg);color:var(--text);display:grid;grid-template-columns:280px minmax(0,1fr);height:100dvh;-webkit-font-smoothing:antialiased}
 body.bye{display:grid;grid-template-columns:1fr;place-items:center;color:var(--mute)}
+""" + core._END_CSS + r"""
 svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
 :focus-visible{outline:2px solid var(--a);outline-offset:2px}
+[hidden]{display:none!important}
 
 /* kenar çubuğu */
 aside{background:var(--side);border-right:1px solid var(--line);padding:18px 12px 12px;display:flex;flex-direction:column;min-height:0}
 .brand{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:600;padding:0 6px 16px;letter-spacing:.01em}
-.mark{width:14px;height:19px;border:2.5px solid var(--a);border-radius:50%}
 aside .wide{width:100%;justify-content:center;flex:none}
 aside>.brand,#q{flex:none}
 aside{overflow-y:auto}
 #q{margin:10px 0 0}
-#list{flex:1;overflow:auto;margin:10px -4px 0;padding:0 4px;min-height:80px}
-.vm{display:grid;grid-template-columns:30px 1fr;gap:11px;align-items:center;padding:9px 10px;border-radius:7px;cursor:pointer;position:relative}
+#list{flex:1 1 auto;overflow-y:auto;overflow-x:hidden;margin:10px -4px 0;padding:0 4px;min-height:96px;max-height:42vh}
+.vm{display:grid;grid-template-columns:30px minmax(0,1fr);gap:11px;align-items:center;padding:9px 10px;border-radius:7px;cursor:pointer;position:relative}
 .vm:hover{background:var(--hover)}
 .vm.on{background:var(--hover)}.vm.on::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--a)}
 .osi{position:relative;display:inline-grid;place-items:center;flex:none;width:30px;height:30px;border-radius:8px;font-weight:700;font-size:13px;line-height:1;color:var(--c);background:color-mix(in srgb,var(--c) 20%,transparent);border:1px solid color-mix(in srgb,var(--c) 38%,transparent);user-select:none}
@@ -376,7 +444,7 @@ aside{overflow-y:auto}
 .head{display:flex;align-items:center;gap:14px}
 .vm b{font-weight:500;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vm small{display:flex;justify-content:space-between;gap:8px;color:var(--mute);font-size:12px}
-.foot{border-top:1px solid var(--line);margin:8px -12px 0;padding:12px 12px 0;display:flex;flex-direction:column;gap:2px}
+.foot{border-top:1px solid var(--line);margin:8px -12px 0;padding:12px 12px 0;display:flex;flex-direction:column;gap:2px;flex:none}
 .restore{display:grid;grid-template-columns:1fr auto;gap:6px;margin-bottom:8px}
 .restore select{margin:0}
 .lbl{font-size:12px;color:var(--mute);margin:0 2px 5px}
@@ -403,7 +471,7 @@ input[type=file]{display:none}
 
 /* ana alan */
 main{display:flex;flex-direction:column;min-width:0;min-height:0}
-.scroll{flex:1;overflow:auto;padding:28px 36px}
+.scroll{flex:1;overflow-y:auto;overflow-x:hidden;padding:28px 36px;scroll-behavior:smooth;scrollbar-gutter:stable}
 #view{max-width:980px}
 .head h2{font-size:24px;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}
 .sub{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;margin-top:6px;color:var(--mute);font-size:12.5px}
@@ -417,8 +485,8 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0}
 .panel>header{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:46px;padding:7px 10px 7px 16px;border-bottom:1px solid var(--line)}
 .panel h3{font-size:13.5px;font-weight:600}
 .panel .body{padding:4px 16px 14px}
-.kv{display:grid;grid-template-columns:104px 1fr;column-gap:12px}
-.kv dt,.kv dd{padding:8px 0;border-top:1px solid var(--line);margin:0}
+.kv{display:grid;grid-template-columns:116px minmax(0,1fr);column-gap:12px;align-items:baseline}
+.kv dt,.kv dd{padding:8px 0;border-top:1px solid var(--line);margin:0;min-width:0;overflow-wrap:anywhere}
 .kv dt{color:var(--mute)}.kv dt:first-of-type,.kv dt:first-of-type+dd{border-top:0}
 .ports{display:flex;flex-wrap:wrap;gap:2px 16px}.ports code,.mono{font-family:var(--mono);font-size:13px}
 .item{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:40px;border-top:1px solid var(--line)}
@@ -429,7 +497,8 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0}
 .panel.over .drop{border-color:var(--a)}
 .drop .btn{margin-top:8px;color:var(--text)}
 .help{display:block;margin-top:10px;color:var(--mute);font-size:12.5px;white-space:pre-line}
-.tools{margin-top:24px}.tools .bar{margin:8px 0 0}
+.tools{margin-top:20px}.tools .bar{margin:8px 0 0;gap:8px;justify-content:flex-start}
+.tools .bar .sp{display:none}
 .welcome{padding:72px 0;max-width:420px}.welcome h2{font-size:22px;font-weight:600}.welcome p{color:var(--mute);margin:8px 0 20px}
 body.onboard{display:block;overflow:auto}
 body.onboard aside,body.onboard main{display:none}
@@ -439,7 +508,7 @@ body.onboard aside,body.onboard main{display:none}
 #welcome-screen .top select{width:auto;min-width:140px}
 #w-log{margin-top:16px;background:var(--side);border:1px solid var(--line);border-radius:10px;height:140px}
 .pbar{margin:10px 20px 6px;display:flex;flex-direction:column;gap:5px}
-.pbar[hidden]{display:none}
+.pbar[hidden]{display:none}.pbar.indet .pbar-fill{width:30%!important;animation:indet 1.4s ease-in-out infinite}@keyframes indet{from{transform:translateX(-100%)}to{transform:translateX(340%)}}.spin{width:14px;height:14px;border:2px solid var(--line);border-top-color:#5eead4;border-radius:50%;animation:spin .8s linear infinite;flex:none}@keyframes spin{to{transform:rotate(360deg)}}
 #welcome-screen .pbar{margin:14px 0 0}
 .pbar-meta{display:flex;justify-content:space-between;font-size:12px;color:var(--mute);font-family:var(--mono)}
 .pbar-track{height:8px;border-radius:99px;background:var(--line);overflow:hidden}
@@ -469,15 +538,8 @@ dialog details.hw{margin-top:14px;border:1px solid var(--line);border-radius:8px
 dialog details.hw summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--text);user-select:none}
 dialog .bar{justify-content:flex-end;margin:22px 0 0}
 
-@media(max-width:760px){body{display:block;height:auto}aside{border-right:0;border-bottom:1px solid var(--line)}main{display:block}.scroll{padding:20px 16px}}
-
-/* yenilenen görünüm */
-:root{--bg:#0e1321;--side:#121829;--surf:#171f33;--hover:#202a43;--line:#29344f;--text:#e8edf8;--mute:#93a0bd;--a:#5eead4;--a-ink:#06211d;--ok:#4ade80;--warn:#fbbf24;--bad:#fb7185}
-@media(prefers-color-scheme:light){:root{--bg:#f2f4fa;--side:#fff;--surf:#fff;--hover:#e9edf7;--line:#dbe1ee;--text:#151b2c;--mute:#5d6884;--a:#0f766e;--a-ink:#fff;--ok:#15803d;--warn:#a16207;--bad:#be123c}}
-body{grid-template-columns:280px 1fr}
 aside{padding:20px 14px 14px}
 .brand{font-size:19px;font-weight:700;gap:12px}
-.mark{width:22px;height:18px;border:2px solid var(--a);border-radius:5px;box-shadow:inset 0 -5px 0 color-mix(in srgb,var(--a) 35%,transparent)}
 button,.btn{height:36px;border-radius:9px;padding:0 14px}
 .ico{width:32px;height:32px;padding:0}
 input,select{height:38px;border-radius:9px;padding:0 12px}
@@ -485,15 +547,13 @@ input,select{height:38px;border-radius:9px;padding:0 12px}
 .vm{border-radius:11px;padding:10px;margin-bottom:4px;border:1px solid transparent}
 .vm.on{background:color-mix(in srgb,var(--a) 11%,transparent);border-color:color-mix(in srgb,var(--a) 35%,transparent)}
 .vm.on::before{display:none}
-.running{box-shadow:0 0 8px var(--ok)}
 .foot details summary{cursor:pointer;color:var(--mute);padding:8px 14px;border-radius:9px}
 .foot details summary:hover{background:var(--hover);color:var(--text)}
-.foot details{max-height:30vh;overflow:auto}
+.foot details{max-height:none;overflow:visible}
+.foot details .nav{padding-left:24px}
 .nav{height:32px;flex:none}
 .scroll{padding:30px clamp(18px,3vw,44px)}
 #view{max-width:1120px;margin:0 auto}
-#view .head{gap:18px;padding:22px 24px;border:1px solid var(--line);border-radius:18px;background:radial-gradient(120% 160% at 0 0,color-mix(in srgb,var(--a) 14%,transparent),transparent 60%),var(--surf)}
-.head h2{font-size:28px;font-weight:700;letter-spacing:-.02em}
 .osi.lg{width:60px;height:60px;border-radius:16px;font-size:25px}
 .bar{gap:10px}
 #view>.bar{padding:10px;background:var(--side);border:1px solid var(--line);border-radius:14px}
@@ -509,89 +569,43 @@ dialog::backdrop{background:#050814aa;backdrop-filter:blur(4px)}
 #con summary{padding:11px 22px}
 pre{color:var(--text);opacity:.85}
 @media(max-width:760px){body{display:block}.foot details{max-height:none}}
-/* sahne: yüzen paneller ve efektler */
-body{padding:14px;gap:14px;background:var(--bg);isolation:isolate}
-body::before{content:"";position:fixed;inset:-20%;z-index:-1;pointer-events:none;background:radial-gradient(35% 40% at 20% 20%,#6d5dfc55,transparent),radial-gradient(30% 40% at 80% 25%,#14b8a644,transparent),radial-gradient(40% 35% at 60% 85%,#ec489933,transparent);animation:aurora 18s ease-in-out infinite alternate}
-@keyframes aurora{to{transform:translate(6%,-5%) rotate(8deg) scale(1.1)}}
-aside,main,#con{background:color-mix(in srgb,var(--side) 72%,transparent);backdrop-filter:blur(22px) saturate(140%)}
-aside,main{border:1px solid color-mix(in srgb,var(--text) 11%,transparent);border-radius:22px;box-shadow:0 20px 50px #0004}
-main{overflow:hidden}
-#con{margin:0 12px 12px;border:1px solid var(--line);border-radius:14px}
-#con summary::after{content:"● ● ●";margin-left:auto;font-size:9px;letter-spacing:3px;color:var(--mute)}
-.mark{animation:glow 3s ease-in-out infinite}
-@keyframes glow{50%{box-shadow:0 0 18px var(--a)}}
-.primary{position:relative;overflow:hidden;border:0;background:linear-gradient(110deg,#5eead4,#a5b4fc,#f0abfc,#5eead4);background-size:250% 100%;color:#10142a;animation:flow 6s linear infinite}
-.primary:not(:disabled):hover{background:linear-gradient(110deg,#5eead4,#a5b4fc,#f0abfc,#5eead4);background-size:250% 100%;color:#10142a}
-@keyframes flow{to{background-position:-250% 0}}
-button:not(:disabled),.btn{transition:transform .18s,box-shadow .18s,background-color .18s}
-button:not(:disabled):hover,.btn:hover{transform:translateY(-2px);box-shadow:0 8px 20px #0004}
-button:not(:disabled):active{transform:scale(.95)}
-.vm{transition:transform .2s,background .2s}.vm:hover{transform:translateX(5px)}
-.running{animation:pulse 1.8s infinite}
-@keyframes pulse{0%{box-shadow:0 0 0 0 #4ade80aa}100%{box-shadow:0 0 0 9px #4ade8000}}
-#view{display:flex;flex-direction:column}
-#view>*{flex:none}
-#view .head{position:relative;min-height:190px;padding:30px 260px 30px 30px;overflow:hidden}
-.head::before,.head::after{content:"";position:absolute;right:34px}
-.head::before{top:28px;width:190px;height:116px;border:7px solid #05070f;border-radius:14px;background:#111827;box-shadow:0 0 0 1px var(--line),0 18px 30px #0006}
-.head::after{top:151px;right:94px;width:70px;height:10px;border-radius:8px 8px 3px 3px;background:var(--line)}
-.head:has(.dot.running)::before{background:repeating-linear-gradient(#0000 0 3px,#0003 3px 4px),linear-gradient(120deg,#6d5dfc,#14b8a6,#ec4899,#6d5dfc);background-size:auto,300% 100%;box-shadow:0 0 45px #6d5dfc99;animation:screen 7s linear infinite}
-@keyframes screen{to{background-position:0 0,-300% 0}}
-.head:has(.dot.paused)::before{background:#78591a}
-.panel,#view .head{--x:50%;--y:-200px}
-.panel{background:radial-gradient(320px at var(--x) var(--y),color-mix(in srgb,var(--a) 16%,transparent),transparent 70%),color-mix(in srgb,var(--surf) 80%,transparent);transition:border-color .25s,box-shadow .25s}
-.panel:hover{border-color:color-mix(in srgb,var(--a) 55%,transparent);box-shadow:0 14px 34px #0004}
-#view>.bar{order:9;position:sticky;bottom:0;z-index:5;justify-content:center;margin:22px auto 0;border-radius:99px;backdrop-filter:blur(18px);background:color-mix(in srgb,var(--surf) 80%,transparent);box-shadow:0 14px 40px #0006}
-#view>.bar button{border-radius:99px}#view>.bar .sp{display:none}
-#view.enter>*:not(.bar){animation:rise .55s cubic-bezier(.2,.8,.2,1) both}
-#view.enter>*:nth-child(3){animation-delay:.1s}
-#view.enter>*:nth-child(n+4){animation-delay:.18s}
-@keyframes rise{from{opacity:0;transform:translateY(24px) scale(.97)}}
-dialog[open]{animation:pop .3s cubic-bezier(.2,1.4,.4,1)}
-@keyframes pop{from{opacity:0;transform:scale(.88)}}
-/* ince ayrıntılar */
-body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background-image:radial-gradient(color-mix(in srgb,var(--text) 14%,transparent) 1px,transparent 1.5px);background-size:26px 26px;mask-image:linear-gradient(#000,transparent 85%)}
-#view .head{background:radial-gradient(90% 150% at 100% 50%,color-mix(in srgb,var(--os,var(--a)) 38%,transparent),transparent 65%),color-mix(in srgb,var(--surf) 78%,transparent);border-color:color-mix(in srgb,var(--os,var(--a)) 45%,transparent)}
-.head h2{font-size:clamp(28px,3.4vw,42px);line-height:1.1;background:linear-gradient(100deg,var(--text) 35%,var(--os,var(--a)));-webkit-background-clip:text;background-clip:text;color:transparent}
-.head .osi.lg{width:76px;height:76px;border-radius:22px;box-shadow:0 12px 34px color-mix(in srgb,var(--c) 55%,transparent);animation:float 4s ease-in-out infinite}
-@keyframes float{50%{transform:translateY(-7px)}}
-.vm{background:color-mix(in srgb,var(--surf) 55%,transparent)}
-.vm.on{box-shadow:inset 3px 0 0 var(--a),0 8px 22px color-mix(in srgb,var(--a) 18%,transparent)}
 .ports span{padding:3px 10px;border-radius:99px;border:1px solid var(--line);background:var(--bg)}
 .ports{gap:6px}
 .meter{height:8px;margin-top:8px;border-radius:99px;background:var(--line);overflow:hidden}
 .meter i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#5eead4,#a5b4fc,#f0abfc);box-shadow:0 0 12px #a5b4fc;animation:fill 1s ease-out}
 @keyframes fill{from{width:0}}
-.ripple{position:fixed;z-index:99;width:14px;height:14px;margin:-7px;border-radius:50%;border:2px solid var(--a);pointer-events:none;animation:ripple .6s ease-out forwards}
-@keyframes ripple{to{transform:scale(6);opacity:0}}
 ::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--a) 35%,transparent);border-radius:99px}
-@media(max-width:1000px){#view .head{padding-right:30px}.head::before,.head::after{display:none}}
-@media(max-width:760px){body{padding:8px}main{margin-top:8px}#view>.bar{border-radius:18px}}
 /* temalar */
-:root{--g1:#6d5dfc;--g2:#14b8a6;--g3:#ec4899}
+:root{--g1:#167b95;--g2:#14b8a6;--g3:#458bad}
 :root[data-theme]{color-scheme:dark;--a-ink:#08101c;--text:#f1f3fb;--mute:#a0a8c0;--ok:#4ade80;--warn:#fbbf24;--bad:#fb7185}
 :root[data-theme=oled]{--bg:#000;--side:#0a0a0c;--surf:#121216;--hover:#1d1d24;--line:#2b2b35;--a:#e5e7eb;--g1:#333a55;--g2:#1f4a4a;--g3:#3b2148}
 :root[data-theme=synth]{--bg:#160a2b;--side:#1f0f3b;--surf:#2a154a;--hover:#3a1e63;--line:#4c2a7d;--a:#ff6ad5;--g1:#ff2fb3;--g2:#00d5ff;--g3:#ff9e2c}
 :root[data-theme=forest]{--bg:#07150f;--side:#0c1f16;--surf:#12291e;--hover:#1a3829;--line:#27503b;--a:#86efac;--g1:#16a34a;--g2:#0d9488;--g3:#a3e635}
 :root[data-theme=sunset]{--bg:#1c0e10;--side:#271416;--surf:#331a1c;--hover:#452325;--line:#613233;--a:#fdba74;--g1:#f97316;--g2:#e11d48;--g3:#facc15}
 :root[data-theme=light]{color-scheme:light;--bg:#eef1f9;--side:#fff;--surf:#fff;--hover:#e6eaf6;--line:#d5dcee;--text:#151b2c;--mute:#5b6785;--a:#4f46e5;--a-ink:#fff;--g1:#a5b4fc;--g2:#99f6e4;--g3:#fbcfe8}
-body::before{background:radial-gradient(35% 40% at 20% 20%,color-mix(in srgb,var(--g1) 40%,transparent),transparent),radial-gradient(30% 40% at 80% 25%,color-mix(in srgb,var(--g2) 35%,transparent),transparent),radial-gradient(40% 35% at 60% 85%,color-mix(in srgb,var(--g3) 28%,transparent),transparent)}
 /* yerleşim */
 #custom{margin-left:auto}#menu{display:none}
 .sw{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.sw button[aria-pressed=true]{border-color:var(--a);box-shadow:0 0 0 2px var(--a)}
 .sw i{width:14px;height:14px;border-radius:50%}
 .ord{display:flex;align-items:center;gap:6px;margin-top:6px}.ord span{flex:1}
 @media(min-width:761px){
-html[data-side=right] body{grid-template-columns:1fr 280px}html[data-side=right] aside{order:2}
-html[data-log=right] main{flex-direction:row}html[data-log=right] .scroll{min-width:0}html[data-log=right] #con{width:300px;margin:12px 12px 12px 0;overflow:auto}html[data-log=right] #con pre{height:calc(100vh - 110px)}}
+ html[data-side=right] body{grid-template-columns:minmax(0,1fr) 280px}
+ html[data-side=right] aside{order:2;border-right:0;border-left:1px solid var(--line)}
+}
+@media(min-width:1060px){
+ html[data-log=right] main{flex-direction:row}
+ html[data-log=right] .scroll{min-width:0}
+ html[data-log=right] #con{width:286px;overflow:auto;border-left:1px solid var(--line)}
+ html[data-log=right] #con pre{height:calc(100dvh - 110px)}
+}
 html[data-log=off] #con{display:none}
 
 html[data-cols="1"] .cols{grid-template-columns:1fr}
-@media(min-width:1200px){html[data-cols="3"] .cols{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container (min-width:960px){html[data-cols="3"] #view .cols{grid-template-columns:repeat(3,minmax(0,1fr))}}
 /* mobil */
 @media(max-width:760px){
 body{display:block;height:100dvh;padding:8px}
-main{height:100%;margin:0}
+main{display:flex;height:100%;margin:0}
 aside{position:fixed;z-index:20;inset:8px auto 8px 8px;width:min(310px,86vw);overflow:auto;transform:translateX(-115%);transition:transform .3s;background:var(--side)}
 body.open aside{transform:none}
 #list{flex:none;max-height:45vh}
@@ -599,53 +613,27 @@ body.open aside{transform:none}
 .scroll{padding:56px 10px 16px}
 .cols{grid-template-columns:minmax(0,1fr)}
 #view .head{padding:18px;min-height:0;flex-wrap:wrap}
-#view>.bar{flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;max-width:100%;width:100%}
+#view>.bar{justify-content:flex-start;max-width:100%}
 #view>.bar button{flex:none}
 button,.btn{height:42px}
 dialog .duo,dialog .trio{grid-template-columns:1fr}}
 body.onboard #menu{display:none}
 /* rötuş: efektler seçili temanın renklerini kullanır */
-.primary,.primary:not(:disabled):hover,.meter i{background-image:linear-gradient(110deg,color-mix(in srgb,var(--g1) 45%,#fff),color-mix(in srgb,var(--g2) 45%,#fff),color-mix(in srgb,var(--g3) 45%,#fff),color-mix(in srgb,var(--g1) 45%,#fff));background-size:250% 100%;color:#10142a}
-.head:has(.dot.running)::before{background:repeating-linear-gradient(#0000 0 3px,#0003 3px 4px),linear-gradient(120deg,var(--g1),var(--g2),var(--g3),var(--g1));background-size:auto,300% 100%;box-shadow:0 0 45px color-mix(in srgb,var(--g1) 60%,transparent)}
-aside,main{box-shadow:0 24px 60px #0005,inset 0 1px 0 color-mix(in srgb,#fff 10%,transparent)}
-.panel,#view .head{box-shadow:inset 0 1px 0 color-mix(in srgb,#fff 8%,transparent)}
-.panel:hover{transform:translateY(-3px)}
-.panel{transition:transform .25s,border-color .25s,box-shadow .25s}
-.panel h3{display:flex;align-items:center;gap:9px}
-.panel h3::before{content:"";width:4px;height:16px;border-radius:4px;background:linear-gradient(var(--g1),var(--g3))}
-body,aside,main,.panel,.vm,button,input,select{transition-property:background-color,border-color,color,transform,box-shadow;transition-duration:.25s}
+.meter i{background:linear-gradient(90deg,var(--g1),var(--a));box-shadow:none}
 ::selection{background:color-mix(in srgb,var(--a) 40%,transparent)}
 .res{margin-top:12px}.res p{display:flex;justify-content:space-between;gap:10px;font-size:13px}
 .res svg.spark{width:100%;height:40px;margin-top:4px;stroke:var(--a);stroke-width:2}
 .res.warn .meter i{background:var(--bad)}
 /* oran ve hizalama */
 #view{max-width:1240px;margin:0 auto;width:100%}
-#view .head{min-height:128px;padding:20px 190px 20px 24px;margin-bottom:14px;align-items:center}
-.head .osi.lg{width:64px;height:64px;border-radius:18px}
-.head h2{font-size:clamp(24px,2.4vw,32px)}
-.head::before{top:calc(50% - 46px);right:28px;width:132px;height:80px;border-width:5px;border-radius:10px}
-.head::after{top:calc(50% + 39px);right:69px;width:50px;height:6px}
-#view>.bar{order:0;position:static;margin:0 0 14px;padding:8px;gap:8px;width:100%;justify-content:flex-start;border-radius:16px;box-shadow:none}
 html[data-dock=bottom] #view>.bar{order:9;position:sticky;bottom:0;margin:14px 0 0;background:var(--surf)}
 .cols{gap:14px;align-items:start}
 .panel>header{min-height:48px;padding:6px 10px 6px 16px}
 .panel .body{padding:6px 16px 16px}
-.kv{grid-template-columns:96px minmax(0,1fr)}
-.ports span{padding:2px 9px;white-space:nowrap}
-@media(max-width:1000px){#view .head{padding-right:24px}}
-@media(max-width:760px){#view .head{padding:16px;min-height:0}.head .osi.lg{width:48px;height:48px}#view>.bar{overflow-x:auto;flex-wrap:nowrap}}
+.kv{grid-template-columns:116px minmax(0,1fr)}
+.ports span{padding:3px 10px;white-space:nowrap}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 
-/* yenilenen görünüm */
-:root{--bg:#0e141b;--side:#121a23;--surf:#17212c;--hover:#1f2c3a;--line:#283747;--text:#e8eef4;--mute:#8fa1b3;--a:#4fd1c5;--a-ink:#06201d}
-@media(prefers-color-scheme:light){:root{--bg:#f2f5f8;--side:#e8eef3;--surf:#fff;--hover:#dde6ee;--line:#d3dde6;--text:#14202b;--mute:#586a7b;--a:#0f766e;--a-ink:#fff}}
-button,.btn,input,select{border-radius:9px;transition:background-color .15s,border-color .15s,filter .15s}
-button:hover,.btn:hover{filter:brightness(1.08)}
-input:focus,select:focus{border-color:var(--a)}
-.panel{border-radius:14px;overflow:hidden;box-shadow:0 10px 28px -20px #000a}
-.panel>header{background:color-mix(in srgb,var(--hover) 45%,transparent)}
-.vm{border-radius:10px}.vm.on{background:color-mix(in srgb,var(--a) 14%,transparent)}
-.brand{font-size:19px;letter-spacing:-.01em}.mark{box-shadow:0 0 14px color-mix(in srgb,var(--a) 60%,transparent)}
 dialog{border-radius:16px;box-shadow:0 30px 80px -20px #000c}dialog::backdrop{background:#05090dbb;backdrop-filter:blur(3px)}
 *{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .me{display:flex;align-items:center;justify-content:flex-start;gap:12px;width:100%;flex:none;margin-top:8px;padding:8px;background:transparent;border-color:transparent}
@@ -653,6 +641,39 @@ dialog{border-radius:16px;box-shadow:0 30px 80px -20px #000c}dialog::backdrop{ba
 .acc{display:flex;flex-direction:column;gap:10px;padding:22px;width:min(340px,80vw)}.acc label{display:flex;flex-direction:column;gap:4px;color:var(--mute)}
 #accerr{color:var(--bad)}.user .admin{display:none}
 .foot summary:focus-visible{outline-offset:-2px;border-radius:9px}
+/* diyalog kaydırması, araç düğmeleri, ayar bölümleri */
+#dlg[open]{display:flex;flex-direction:column;overflow:hidden}
+#dlg>h3{flex:none;padding-bottom:8px}
+#dlg>form{min-height:0;overflow-y:auto;margin:0 6px 8px 0;padding:0 16px 14px 22px}
+#dlg>form>.bar:last-child{position:sticky;bottom:-14px;z-index:2;background:var(--surf);margin:10px 0 -14px;padding:12px 0 14px}
+.scroll{container-type:inline-size;padding:24px clamp(20px,3vw,48px) 36px}
+@container (max-width:693px){
+ #view .cols{grid-template-columns:minmax(0,1fr)}
+}
+@container (min-width:694px){
+ html[data-cols=auto] #view .cols{grid-template-columns:minmax(0,1.12fr) minmax(0,1fr)}
+ html[data-cols=auto] #view .cols:not(.reordered)>.panel:first-child{grid-row:span 2}
+}
+.welcome{width:100%;border:1px solid var(--line);background:radial-gradient(ellipse at top,color-mix(in srgb,var(--a) 12%,transparent),transparent 70%),var(--surf)}
+#status{position:fixed;z-index:40;bottom:20px;left:50%;transform:translateX(-50%);background:var(--surf);border:1px solid var(--warn);padding:10px 16px;border-radius:12px;box-shadow:0 8px 26px #0004}
+#log:empty{height:0;padding:0}
+@media(max-width:760px){
+ .scroll{padding:14px}
+ #log{height:min(18dvh,130px)}
+ #welcome-screen{padding:16px 6px}
+ #welcome-screen .top,.panel>header{flex-wrap:wrap}
+ #view>.bar{flex-wrap:wrap;overflow:visible}
+ #view>.bar button{flex:1 1 44%;justify-content:center}
+ .welcome{margin:2vh auto;padding:24px 16px}
+ .kv{grid-template-columns:90px minmax(0,1fr)}
+}
+.tools .bar{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr))}
+.tools .bar>button{width:100%;margin:0;justify-content:center}
+.tools .bar>.danger{border:1px solid color-mix(in srgb,var(--bad) 40%,transparent)}
+.set{margin-top:12px;padding:12px 14px 14px;border:1px solid var(--line);border-radius:12px}
+.set h4{display:flex;align-items:center;gap:8px;margin:0;font-size:13px;font-weight:600}
+.set h4 svg{width:16px;height:16px;color:var(--a)}
+.set>button{width:100%;justify-content:center;margin-top:10px}
 /* hesap paneli */
 dialog#acc{position:fixed;inset:auto;margin:0;width:min(340px,calc(100vw - 16px));max-height:calc(100dvh - 90px);border-radius:12px;animation:none}
 dialog#acc[open]{animation:rise .18s ease-out}
@@ -686,31 +707,232 @@ dialog#acc label{margin:0;gap:5px}
 .fly .row.acct{height:54px}.row.acct .av{flex:none;width:32px;height:32px;font-weight:600}
 .row.acct>span:not(.av){display:flex;flex-direction:column;min-width:0;overflow:hidden;line-height:1.25}
 .row.acct small{color:var(--mute);font-size:12px}
+
+/* Workspace */
+main{overflow:hidden;background:radial-gradient(ellipse at 82% 12%,color-mix(in srgb,var(--warn) 9%,transparent),transparent 46%),radial-gradient(ellipse at 15% 5%,color-mix(in srgb,var(--a) 11%,transparent),transparent 58%)}
+button,.btn,input,select{transition:background-color .18s,border-color .18s,box-shadow .22s,transform .22s}
+button,.btn{font-weight:550}
+.primary,.primary:not(:disabled):hover{background:linear-gradient(115deg,#487fe8,#2e61cd);color:white;border:1px solid #ffffff26;box-shadow:inset 0 1px #ffffff26,0 4px 12px #164dab28}
+.primary{position:relative;overflow:hidden;isolation:isolate}
+.primary::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 25%,#ffffff40,transparent 75%);transform:translateX(-120%);pointer-events:none}
+.primary:enabled:hover::after{transform:translateX(120%);transition:transform .8s ease}
+.primary:enabled:hover{box-shadow:0 6px 20px color-mix(in srgb,var(--accent) 30%,transparent)}
+button:enabled:active{transform:scale(.97)}
+input:focus-visible,select:focus-visible{box-shadow:0 0 0 4px color-mix(in srgb,var(--a) 13%,transparent)}
+html[data-theme] .primary{background:var(--a);color:var(--a-ink)}
+.brand{font:700 23px var(--display);letter-spacing:-.6px;gap:9px;padding:0 6px 22px}
+aside .wide{height:42px}
+aside .wide kbd{margin-left:auto}
+kbd{font:12px var(--mono);border:1px solid currentColor;border-radius:5px;padding:2px 5px;opacity:.75}
+.search{display:flex;align-items:center;margin:16px 0 8px;position:relative;color:var(--mute)}
+.search svg,.search kbd{position:absolute;left:12px;pointer-events:none}
+.search kbd{left:auto;right:10px;border-color:var(--line)}
+.search:focus-within kbd,.search:has(:not(:placeholder-shown)#q) kbd{display:none}
+#q{margin:0;padding:0 32px 0 36px}
+.section-label,.tools .lbl{display:flex;align-items:center;justify-content:space-between;font-size:11px;letter-spacing:1.3px;text-transform:uppercase;font-weight:700;color:var(--mute);padding:12px 6px 2px}
+#list{max-height:none;margin-top:7px}
+.vm{grid-template-columns:34px minmax(0,1fr);gap:13px;padding:11px}
+.vm b{font-weight:650;margin-bottom:2px}
+.vm .osi{width:34px;height:34px}
+.vm{transition:background-color .2s,box-shadow .2s}
+.vm.on{background:linear-gradient(110deg,color-mix(in srgb,var(--a) 15%,var(--side)),color-mix(in srgb,var(--a) 4%,var(--side)));border-color:color-mix(in srgb,var(--a) 18%,var(--side));box-shadow:inset 3px 0 var(--a)}
+.vm.on b{color:var(--a)}
+.nav,.foot summary{min-height:36px;gap:12px}
+.foot summary{display:flex;align-items:center;list-style:none}
+.foot summary::after,.me::after{content:"";width:6px;height:6px;border:solid var(--mute);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin-left:auto}
+.foot details[open] summary::after,.me::after{transform:rotate(225deg)}
+.restore{margin:8px 0}
+.me{height:auto;border-top:1px solid var(--line);border-radius:0;padding:14px 10px 3px;font-weight:600}
+.me span:last-child{overflow:hidden;text-overflow:ellipsis}
+.me .av{color:var(--a);background:color-mix(in srgb,var(--a) 12%,transparent)}
+.rail{display:flex;align-items:center;gap:12px;color:var(--mute);font-size:13px;min-height:70px;padding:0 clamp(20px,3vw,48px)}
+.rail{margin:-24px calc(-1 * clamp(20px,3vw,48px)) 22px}
+.rail strong{font:600 20px var(--display);letter-spacing:-.5px;color:var(--text)}
+.rail>svg{display:none}
+.rail #total{display:flex;align-items:center;gap:8px;margin-left:auto}
+.rail svg{width:18px;height:18px}
+.rail #custom{margin-left:0;border:1px solid var(--line)}
+#view{display:flex;flex-direction:column;gap:16px}
+#view>*{flex:none}
+.head,.welcome,.intro{position:relative;isolation:isolate;overflow:hidden;background:#112038;color:#f8fbff;border-radius:22px;box-shadow:0 16px 36px -24px #08142daa}
+.head::before,.welcome::before,.intro::before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,#0b162de8,#101b38b8 29%,transparent 70%);box-shadow:inset 0 0 0 1px #ffffff21;border-radius:inherit}
+#view .head{min-height:190px;padding:30px 32% 30px 32px;gap:22px}
+.head .osi.lg{width:68px;height:68px;color:white;background:linear-gradient(135deg,color-mix(in srgb,var(--c) 64%,#fff),color-mix(in srgb,var(--c) 69%,#101931));font-size:30px;box-shadow:inset 0 1px 2px #ffffff75,0 10px 30px #0b172d55;border:1px solid #ffffff30;border-radius:20px}
+.identity{display:contents}
+.identity>div{min-width:0}
+#view .head:has(.monitor){padding:18px 30px 30px;min-height:218px}
+.monitor{position:relative;display:block;flex:none;margin:0 4% 16px auto;width:clamp(220px,26%,308px);color:#c4d7f2;text-decoration:none;isolation:isolate;transition:transform .25s}
+.monitor:hover,.monitor:focus-visible{transform:translateY(-3px) scale(1.035)}
+.monitor::before,.monitor::after{content:"";position:absolute;z-index:-1;left:50%;transform:translateX(-50%);background:linear-gradient(90deg,#536076,#c2cddd 46%,#606e84)}
+.monitor::before{top:98%;height:18px;width:19%;clip-path:polygon(10% 0,90% 0,100% 100%,0 100%)}
+.monitor::after{top:calc(100% + 13px);width:43%;height:4px;border-radius:5px 5px 2px 2px;box-shadow:0 3px 8px #0006}
+.monitor-shell{display:grid;position:relative;aspect-ratio:16/10;overflow:hidden;background:#05080d;border:6px solid #080c14;border-bottom-width:11px;border-radius:10px;box-shadow:0 0 0 1px #ffffff68,0 12px 28px #0009}
+.monitor-screen,.monitor-status{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none}
+.monitor-screen{overflow:hidden}.monitor-screen canvas{pointer-events:none}
+.monitor-status{font-size:12px;background:#0b1322;text-align:center;padding:8px}
+.monitor-pointer{position:absolute;pointer-events:none;background:white;width:7px;height:10px;clip-path:polygon(0 0,100% 70%,48% 70%,0 100%);filter:drop-shadow(1px 1px 1px black)}
+.monitor-live{position:absolute;bottom:3px;right:11px;width:5px;height:5px;background:var(--mute);border-radius:50%}
+.monitor.ready .monitor-live{background:#57ecb0;box-shadow:0 0 5px #57ecb0}
+.monitor-open{position:absolute;right:10px;top:9px;display:grid;place-items:center;border-radius:6px;background:#0a1523cf;color:#fff;padding:6px;opacity:0;transition:opacity .2s}
+.monitor:hover .monitor-open,.monitor:focus-visible .monitor-open{opacity:1}
+@container (max-width:730px){
+ #view .head:has(.monitor){display:grid;grid-template-columns:auto minmax(0,1fr);padding:22px;gap:12px}
+ .monitor{grid-column:1/-1;margin:5px auto 30px;width:min(90%,280px)}
+}
+""" + core._SCENE_CSS + r"""
+body{--vm-color:var(--a)}
+.vm.on{box-shadow:inset 3px 0 var(--vm-color);background:linear-gradient(100deg,color-mix(in srgb,var(--vm-color) 19%,var(--side)),transparent)}
+#view>.bar,#view .panel{border-color:color-mix(in srgb,var(--vm-color) 17%,var(--line))}
+#view>.bar{background-image:linear-gradient(100deg,color-mix(in srgb,var(--vm-color) 14%,transparent),transparent 65%)}
+.metric:first-child{--tone:color-mix(in srgb,var(--vm-color) 74%,var(--text))}
+#view .panel:hover{border-color:color-mix(in srgb,var(--vm-color) 64%,var(--line))}
+@container (max-width:730px){
+ .scenery{left:87%;height:80%}
+ .dust{background-size:100px 92px,70px 76px}
+ .ribbon,.pane{animation:none}
+ #view .head:has(.scenery)::before{background:linear-gradient(90deg,#071225f5,#101933c9 51%,#08122c35 90%)}
+}
+.head .osi.has{color:transparent}
+.head h2,.intro h2,.welcome h2{font:600 clamp(25px,3.3cqw,39px)/1.18 var(--display);letter-spacing:-.9px;text-shadow:0 2px 15px #0002}
+.head .path,.intro p,.welcome p{color:#d7e0f0}
+.head .path{display:block;margin-top:8px}
+.head .badge{background:#ffffff12;color:#eff5ff;border:1px solid #ffffff24;font:600 12px var(--body);padding:5px 10px}
+.head .badge .running{background:#5ee6b2;animation:beacon 3s ease-out infinite}
+@keyframes beacon{0%{box-shadow:0 0 0 0 #5ee6b24d}75%,100%{box-shadow:0 0 0 7px transparent}}
+.eyebrow{display:flex;align-items:center;gap:12px;font:12px var(--mono);color:#c4d9ff;margin-bottom:9px}
+#view>.bar{margin:0;z-index:2;gap:8px;background:color-mix(in srgb,var(--surf) 72%,transparent);backdrop-filter:blur(22px);box-shadow:var(--shadow);flex-wrap:wrap}
+html[data-dock=top] #view>.bar{margin:-36px 18px 0}
+#view>.bar .sp{display:none}
+#view>.bar button{padding:0 13px;font-size:13px;border-radius:10px}
+#view>.bar button:not(.primary):not(:hover){background:transparent;border-color:transparent}
+#view>.bar button:hover svg,.nav:hover svg{transform:translateY(-1px) scale(1.1)}
+button svg{transition:transform .22s}
+#view>.bar .danger{margin-left:auto}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.metric,.panel{border:1px solid var(--line);background:color-mix(in srgb,var(--surf) 86%,transparent);box-shadow:var(--shadow);border-radius:18px;transition:border-color .28s,box-shadow .28s}
+.metric{position:relative;padding:21px 20px;--tone:var(--a);font-variant-numeric:tabular-nums;background:radial-gradient(ellipse at right top,color-mix(in srgb,var(--tone) 11%,transparent),transparent 75%),color-mix(in srgb,var(--surf) 86%,transparent)}
+.metric:hover,.panel:hover{border-color:color-mix(in srgb,var(--tone,var(--a)) 40%,transparent);box-shadow:0 10px 28px -18px #07112580}
+.metric:nth-child(2){--tone:var(--ok)}.metric:nth-child(3){--tone:var(--warn)}
+.metric header{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mute);font-weight:600}
+.metric svg{color:var(--tone);width:18px;height:18px}
+.metric strong{display:inline-block;margin:10px 0 4px;font:600 23px var(--display)}
+.metric small{color:var(--mute);margin-left:6px;font-size:13px}
+.metric .ring{width:58px;height:58px;position:absolute;right:18px;top:50%;transform:translateY(-50%) rotate(-90deg);stroke-width:4;stroke:var(--line);overflow:visible}
+.ring .value{stroke:var(--tone);stroke-dasharray:var(--pct) 100;filter:drop-shadow(0 0 4px color-mix(in srgb,var(--tone) 32%,transparent))}
+.enter .ring .value{animation:charge .85s cubic-bezier(.22,.72,.27,1) both}
+@keyframes charge{from{stroke-dasharray:0 100}}
+.metric .meter{display:none}
+.panel{overflow:hidden;min-width:0}
+.panel>header{padding:9px 14px 9px 18px;min-height:56px;flex-wrap:wrap}
+.panel h3{display:flex;align-items:center;gap:9px;font-size:16px}
+.panel h3 svg,.panel header .ghost{color:var(--a)}
+.panel header .ghost{font-size:13px;padding:0 8px}
+.panel .body{padding:8px 18px 16px}
+.panel .empty{padding:22px 0;text-align:center}
+.panel .drop{padding:18px 10px;border-width:1px;background:var(--bg)}
+.tools{margin:0}
+#con{background:var(--surf);flex:none}
+#con summary{padding:7px 24px}
+#log{background:var(--bg);height:min(145px,18dvh);padding-top:12px}
+dialog:not(#acc){width:min(530px,94vw);border-radius:18px;max-height:90dvh}
+dialog:not(#acc) h3,#dlg>h3{padding:22px;border-bottom:1px solid var(--line);font:600 21px var(--display)}
+dialog label{font-size:13px;font-weight:550}
+dialog input,dialog select{min-width:0;font-size:14px;height:40px}
+dialog .duo>*,dialog .trio>*{min-width:0}
+dialog[open],#view.enter>.head{animation:rise .32s ease-out}
+.enter .metric,.enter .panel{animation:rise .4s ease-out both}
+.enter .metric:nth-child(2){animation-delay:.06s}.enter .metric:nth-child(3){animation-delay:.12s}
+.enter .panel{animation-delay:.16s}
+.welcome{max-width:850px;padding:clamp(190px,34vh,330px) 30px 48px;margin:4vh auto}
+.welcome::before{background:linear-gradient(transparent 26%,#0d193776 53%,#08152bf2)}
+.welcome .primary{height:42px;padding:0 24px}
+#welcome-screen{max-width:1120px}
+#welcome-screen .top{flex-wrap:wrap}
+#welcome-screen .top select{min-width:110px;margin:0}
+.intro{display:flex;align-items:center;min-height:190px;padding:26px 38% 26px 32px;margin-bottom:18px}
+.intro p{margin-top:8px}
+#welcome-screen .cols{grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
+#welcome-screen .panel:last-child{grid-column:1/-1}
+#welcome-screen pre:empty{display:none}
+#welcome-screen pre{margin-top:16px;background:var(--side);border-radius:14px;padding:16px}
+#w-home{min-width:0}
+@container (max-width:940px){
+ .metric .ring{display:none}
+ .metric .meter{display:block;height:4px;margin-top:12px}
+ .metric .meter i{background:var(--tone);box-shadow:none}
+ html[data-dock=top] #view>.bar{margin:-30px 10px 0}
+}
+@container (max-width:730px){
+ #view .head{padding:22px;gap:14px}
+ .head::before{background:linear-gradient(90deg,#0a1329ed,#0d1939a6 52%,#0a132910 88%)}
+ #view>.bar .sp{display:none}
+ #view>.bar button{flex:1 1 30%;justify-content:center}
+ .metrics{gap:8px}.metric{padding:14px}
+ .metric small{display:block;margin:0}
+}
+@container (max-width:500px){
+ #view{gap:12px}
+ #view .head{flex-wrap:nowrap;padding:18px 18px 30px;min-height:174px}
+ html[data-dock=top] #view>.bar{margin:-30px 6px 0}
+ .head .osi.lg{width:46px;height:46px;font-size:20px;border-radius:12px}
+ .eyebrow{flex-wrap:wrap;gap:6px;font-size:11px}
+ .head .path{font-size:11px}
+ .metric{padding:12px 9px}
+ .metric header{display:block;font-size:12px}
+ .metric header svg{display:block;margin-bottom:6px}
+ .metric strong{font-size:18px}.metric small{font-size:11px}
+ #view>.bar button{flex:1 1 44%;padding:0 6px;font-size:12px}
+ .panel>header{padding:8px 12px}.panel .body{padding:6px 12px 12px}
+ .panel h3{font-size:14px}
+}
+@media(max-width:760px){
+ body{padding:0}
+ aside{inset:0 auto 0 0;width:min(320px,84vw)}
+ body.open main{opacity:.45}
+ #menu{left:12px;top:12px;right:auto;width:36px;height:36px;border:1px solid var(--line)}
+ body.open #menu{left:auto;right:10px}
+ .rail{min-height:60px;padding:0 12px 0 58px;gap:8px;margin:-14px -14px 14px;position:sticky;top:-14px;z-index:4;background:color-mix(in srgb,var(--surf) 85%,transparent);backdrop-filter:blur(18px)}
+ .rail>svg{display:none}.rail strong{font-size:14px}.rail #total{font-size:12px}
+ #welcome-screen{padding:16px 12px}
+ #welcome-screen .cols{grid-template-columns:1fr}
+ .intro{padding:30px 22px;min-height:170px}
+ .intro::before{background:linear-gradient(90deg,#091932de,#09193266)}
+ .intro h2{font-size:24px}
+ #welcome-screen .brand{font-size:18px}
+ #welcome-screen .top{gap:8px}
+ .welcome{margin:2vh auto;padding:210px 18px 34px}
+ .foot .nav{height:42px}
+}
 </style><body class="__ONBOARD__">
-<aside>
+""" + LANDSCAPE + r"""<template id="art">""" + HORIZON + r"""</template>
+<div id="status" role="status" hidden></div>
+<aside inert>
 <div class="brand"><span class="mark"></span>ZeroVM</div>
-<button class="primary wide" data-i="plus" onclick="newVM()">Yeni sistem</button>
-<input id="q" type="search" placeholder="Sistem ara" aria-label="Sistem ara" oninput="draw()">
+<button class="primary wide" data-i="plus" onclick="newVM()">Yeni sistem<kbd>N</kbd></button>
+<label class="search" data-i="search"><input id="q" type="search" placeholder="Sistem ara" aria-label="Sistem ara" oninput="drawList();trDom($('list'))"><kbd>/</kbd></label>
+<div class="section-label">Sistemler<span id="machine-count"></span></div>
 <div id="list"></div>
 <nav class="foot">
- <div class="lbl">Yedekten geri yükle</div>
+ <details><summary data-i="undo">Yedekten geri yükle</summary>
  <div class="restore"><select id="bk" aria-label="Yedek"></select><button onclick="restoreBk()" data-i="undo">Yükle</button></div>
- <details><summary>Araçlar</summary>
+ </details>
+ <button class="nav" data-free data-i="save" onclick="openDownloads()">İndirme Paneli <span id="dl-cnt" style="margin-left:auto;font-size:11px;color:var(--a)"></span></button>
+ <button id="res-btn" class="admin nav" data-i="chart" onclick="act('stats')">Kaynak kullanımı</button>
+ <details><summary data-i="tool">Araçlar</summary>
  <button class="nav" data-free data-i="term" onclick="openActivity()">İşlem kaydı ve otomatik yedek</button>
  <button class="admin nav" data-i="folder" onclick="act('open_home')">ZeroVM klasörü</button>
  <button class="admin nav" data-i="up" onclick="act('fetch_icons')">Logoları indir</button>
  <button class="admin nav" data-i="disc" onclick="act('open_icons')">Logo klasörü</button>
  <button class="admin nav" data-i="trash" onclick="ask('Tüm logolar silinecek (harf rozetine dönülür).')&&act('delete_icons')">Logoları sil</button>
- <button id="res-btn" class="admin nav" data-i="chart" onclick="act('stats')">Kaynak kullanımı</button>
+ <button class="admin nav danger" data-i="trash" onclick="confirmUninstall()">Tamamen kaldır</button>
  </details>
  <button class="nav" data-i="sliders" onclick="appSettings()">Ayarlar</button>
- <button class="admin nav danger" data-i="trash" onclick="ask('ZeroVM klasöründeki her şey silinecek: sistemler, diskler, anlık görüntüler, paylaşılan dosyalar, yedekler ve logolar!')&&act('uninstall')">Tamamen kaldır</button>
  <button class="admin nav" data-i="power" onclick="act('quit')">Çıkış</button>
 </nav>
 <button type="button" class="me" onclick="openAcc(this)" aria-haspopup="dialog"><span class="av"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg></span><span>__DISPLAY__</span></button>
 </aside>
-<main><div class="scroll"><div id="view"></div></div>
-<details id="con" open><summary>Günlük<i id="busy" class="spin" hidden></i><span class="sp"></span><button type="button" class="ghost" style="padding:2px 8px;font-size:12px" onclick="event.preventDefault();event.stopPropagation();act('clear_log')">Temizle</button></summary><div id="pbar" class="pbar" hidden><div class="pbar-meta"><span id="pbar-lbl"></span><span id="pbar-pct"></span></div><div class="pbar-track"><div id="pbar-fill" class="pbar-fill"></div></div></div><pre id="log"></pre></details></main>
+<main><div class="scroll"><header class="rail" data-i="monitor"><strong>Sanal makineler</strong><span id="total"></span></header><div id="view"></div></div>
+<details id="con" open><summary>Günlük<i id="busy" class="spin" hidden></i><span class="sp"></span><button type="button" class="ghost" style="padding:2px 8px;font-size:12px" onclick="event.preventDefault();event.stopPropagation();act('clear_log')">Temizle</button></summary><div id="pbar" class="pbar" hidden><div class="pbar-meta"><span id="pbar-lbl"></span><span style="display:flex;align-items:center;gap:8px"><span id="pbar-pct"></span><button type="button" data-free class="ghost danger" style="height:22px;padding:0 8px;font-size:11px" onclick="act('stop_download')">Duraklat</button></span></div><div class="pbar-track"><div id="pbar-fill" class="pbar-fill"></div></div></div><pre id="log"></pre></details></main>
 <div id="welcome-screen" hidden></div>
 <dialog id="acc" aria-label="__T_TITLE__" onclick="if(event.target===this)this.close()" onclose="accReset()"><div class="fly">
 <header><span class="fly-brand"><span class="mark"></span>ZeroVM</span><button type="button" class="ghost" onclick="logout()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M15 8l4 4-4 4M19 12H9"/></svg>__LOGOUT__</button></header>
@@ -724,7 +946,7 @@ __ADMINROWS__</section>
 <label>__T_DISPLAY__<span class="fld"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M6 16c.5-1.5 1.6-2 3-2s2.5.5 3 2M15 10h3M15 14h3"/></svg><input name="display" maxlength="40" value="__DISPLAY__"></span></label>
 <label>__T_USER__<span class="fld"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M16 8v5.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-4 7.5"/></svg><input name="username" maxlength="32" value="__USER__" autocomplete="username"></span></label>
 <label>__T_CUR__<span class="fld"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><input name="current" type="password" autocomplete="current-password"></span></label>
-<label>__T_NEW__<span class="fld"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M14 9l2 2"/></svg><input name="password" type="password" data-strong minlength="12" maxlength="128" autocomplete="new-password"></span></label>
+<label>__T_NEW__<span class="fld"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M14 9l2 2"/></svg><input name="password" type="password" data-strong maxlength="128" autocomplete="new-password"></span></label>
 <p id="accerr" role="alert"></p>
 <button class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>__T_SAVE__</button>
 </form>
@@ -735,7 +957,7 @@ __PWUI__
 <script>
 const T=__TOKEN__,$=i=>document.getElementById(i);
 const LANG="__LANG__";
-const EN_JS={"İşlem kaydı ve otomatik yedek": "Activity log and auto backup","Otomatik yedek": "Auto backup","Kapalı sistemler yedeklenir. Panel açık olmalıdır.": "Powered-off systems are backed up. The panel must be running.","Kaç saatte bir (0 = kapalı)": "Every N hours (0 = off)","Saklanacak kopya": "Copies to keep","İşlem kaydı": "Activity log","Henüz işlem kaydı yok.": "No activity yet.","Temizle": "Clear","Bilgisayarı Yeniden Başlat": "Restart Computer","Bilgisayar yeniden başlatılacak.": "The computer will be restarted.","Kurulum Dizini (isteğe bağlı)": "Install Directory (optional)","Varsayılan": "Default","Akıcı": "Smooth","Yavaş (KVM kapalı / düşük kaynak)": "Slow (KVM off / low resources)","Kısıtlı (16 GB+ RAM & Vulkan GPU önerilir)": "Limited (16 GB+ RAM & Vulkan GPU recommended)","Genel Ayarlar": "General Settings","Varsayılan RAM (GB)": "Default RAM (GB)","Varsayılan CPU": "Default CPU","Başlangıç Web Portu": "Base Web Port","Bağımlılıkları Kontrol Et / Kur": "Check / Install Dependencies","ZeroVM Karşılama ve İlk Kurulum": "ZeroVM Welcome & First-Time Setup","Sistem Özellikleri": "System Specifications","Gerekli Programlar ve Bağımlılıklar": "Required Programs & Dependencies","Akıcı Çalışacak Sanal Makineler": "Smoothly Supported Virtual Machines","Kurulum Konumu": "Installation Directory","ZeroVM Klasörü": "ZeroVM Folder","Klasör Seç...": "Browse...","Eksikleri Kur ve Başla": "Install Missing & Start","Başla": "Start","Kurulum tamamlandığında bu ekran bir daha gösterilmez.": "Once setup completes, this screen will not be shown again.","Yenile": "Refresh","Dil": "Language","İşletim Sistemi": "Operating System","Ekran Kartı": "Graphics (GPU)","Sanallaştırma": "Virtualization","AKTİF": "ACTIVE","KAPALI": "OFF","Bilinmiyor": "Unknown","Yeni sistem": "New system","Sistem ara": "Search systems","Yedekten geri yükle": "Restore from backup","Yedek": "Backup","Yükle": "Restore","ZeroVM klasörü": "ZeroVM folder","Logoları indir": "Download logos","Logo klasörü": "Logo folder","Logoları sil": "Delete logos","Kaynak kullanımı": "Resource usage","Ortamı kur": "Set up environment","Tamamen kaldır": "Uninstall completely","Çıkış": "Exit","Günlük": "Log","Henüz sistem yok.": "No systems yet.","Eşleşen sistem yok.": "No matching systems.","Henüz sistem yok": "No systems yet","Bir işletim sistemi seçerek ilk sanal makinenizi kurun.": "Install your first virtual machine by choosing an operating system.","Çalışıyor": "Running","Duraklatıldı": "Paused","Yeniden başlıyor": "Restarting","Kapalı": "Off","Başlat": "Start","Kapat": "Shut down","Yeniden başlat": "Restart","Devam ettir": "Resume","Duraklat": "Pause","Zorla kapat": "Force shut down","Donanım": "Hardware","Ayarlar": "Settings","Bellek": "Memory","İşlemci": "Processor","Portlar": "Ports","Yönlendirme": "Forwarding","yok": "none","Not": "Note","Anlık görüntüler": "Snapshots","Görüntü al": "Take snapshot","Henüz anlık görüntü yok.": "No snapshots yet.","Geri dön": "Revert","Sil": "Delete","Dosya paylaşımı": "File sharing","Klasörü aç": "Open folder","Dosyaları buraya bırakın": "Drop files here","Dosya seç": "Choose files","İndir": "Download","Araçlar": "Tools","Klonla": "Clone","Yedek al": "Back up","Günlükleri göster": "Show logs","Depolama klasörü": "Storage folder","İmajı güncelle": "Update image","ISO temizle": "Clean up ISO","Sistemi sil": "Delete system","Vazgeç": "Cancel","Kaydet": "Save","Oluştur": "Create","Ad": "Name","Yönlendirme (2222:22)": "Forwarding (2222:22)","Paylaşım": "Sharing","Açık": "On","Platform": "Platform","Özel ISO": "Custom ISO","Sürüm": "Version","Sistem adı": "System name","ISO bağlantısı (URL)": "ISO link (URL)","Web portu": "Web port","RDP portu": "RDP port","VNC portu": "VNC port","Yedek yok": "No backups","Yedek yok.": "No backups.","Anlık görüntü adı": "Snapshot name","Klonun adı": "Name of the clone","Klon": "Clone","ZeroVM kapatıldı. Sekmeyi kapatabilirsiniz.": "ZeroVM has been shut down. You can close this tab.",
+const EN_JS={"Ekran kartı bulunamadı": "No graphics card found","3D hızlandırma": "3D acceleration","Alt sürüm": "Sub-version","Kontrol ediliyor...": "Checking...","İkisi birden": "Both","Sanallaştırma Motoru": "Virtualization Engine","Docker (tüm sistemler)": "Docker (all systems)","QEMU (Docker gerekmez)": "QEMU (no Docker needed)","QEMU seçeneği BSD, Android ve doğrudan .iso bağlantılı sistemleri kurar. Windows ve macOS için Docker gerekir.": "The QEMU option installs BSD, Android and systems with a direct .iso link. Windows and macOS need Docker.","İşlem kaydı ve otomatik yedek": "Activity log and auto backup","Otomatik yedek": "Auto backup","Kapalı sistemler yedeklenir. Panel açık olmalıdır.": "Powered-off systems are backed up. The panel must be running.","Kaç saatte bir (0 = kapalı)": "Every N hours (0 = off)","Saklanacak kopya": "Copies to keep","İşlem kaydı": "Activity log","Henüz işlem kaydı yok.": "No activity yet.","Temizle": "Clear","Bilgisayarı Yeniden Başlat": "Restart Computer","Bilgisayar yeniden başlatılacak.": "The computer will be restarted.","Kurulum Dizini (isteğe bağlı)": "Install Directory (optional)","Tümü": "All","Akıcı": "Smooth","Yavaş (KVM kapalı / düşük kaynak)": "Slow (KVM off / low resources)","Kısıtlı (16 GB+ RAM & Vulkan GPU önerilir)": "Limited (16 GB+ RAM & Vulkan GPU recommended)","Genel Ayarlar": "General Settings","Varsayılan RAM (GB)": "Default RAM (GB)","Varsayılan CPU": "Default CPU","Başlangıç Web Portu": "Base Web Port","Bağımlılıkları Kontrol Et / Kur": "Check / Install Dependencies","ZeroVM Karşılama ve İlk Kurulum": "ZeroVM Welcome & First-Time Setup","Sistem Özellikleri": "System Specifications","Gerekli Programlar ve Bağımlılıklar": "Required Programs & Dependencies","Akıcı Çalışacak Sanal Makineler": "Smoothly Supported Virtual Machines","Kurulum Konumu": "Installation Directory","ZeroVM Klasörü": "ZeroVM Folder","Klasör Seç...": "Browse...","Eksikleri Kur ve Başla": "Install Missing & Start","Başla": "Start","Kurulum tamamlandığında bu ekran bir daha gösterilmez.": "Once setup completes, this screen will not be shown again.","Yenile": "Refresh","Dil": "Language","İşletim Sistemi": "Operating System","Ekran Kartı": "Graphics (GPU)","Sanallaştırma": "Virtualization","AKTİF": "ACTIVE","KAPALI": "OFF","Bilinmiyor": "Unknown","Yeni sistem": "New system","Sistem ara": "Search systems","Yedekten geri yükle": "Restore from backup","Yedek": "Backup","Yükle": "Restore","ZeroVM klasörü": "ZeroVM folder","Logoları indir": "Download logos","Logo klasörü": "Logo folder","Logoları sil": "Delete logos","Kaynak kullanımı": "Resource usage","Ortamı kur": "Set up environment","Tamamen kaldır": "Uninstall completely","Çıkış": "Exit","Günlük": "Log","Henüz sistem yok.": "No systems yet.","Eşleşen sistem yok.": "No matching systems.","Henüz sistem yok": "No systems yet","Bir işletim sistemi seçerek ilk sanal makinenizi kurun.": "Install your first virtual machine by choosing an operating system.","Çalışıyor": "Running","Duraklatıldı": "Paused","Yeniden başlıyor": "Restarting","Kapalı": "Off","Başlat": "Start","Kapat": "Shut down","Yeniden başlat": "Restart","Devam ettir": "Resume","Duraklat": "Pause","Zorla kapat": "Force shut down","Donanım": "Hardware","Ayarlar": "Settings","Bellek": "Memory","İşlemci": "Processor","Portlar": "Ports","Yönlendirme": "Forwarding","yok": "none","Not": "Note","Anlık görüntüler": "Snapshots","Görüntü al": "Take snapshot","Henüz anlık görüntü yok.": "No snapshots yet.","Geri dön": "Revert","Sil": "Delete","Dosya paylaşımı": "File sharing","Klasörü aç": "Open folder","Dosyaları buraya bırakın": "Drop files here","Dosya seç": "Choose files","İndir": "Download","Araçlar": "Tools","Klonla": "Clone","Yedek al": "Back up","Günlükleri göster": "Show logs","Depolama klasörü": "Storage folder","İmajı güncelle": "Update image","ISO temizle": "Clean up ISO","Sistemi sil": "Delete system","Vazgeç": "Cancel","Kaydet": "Save","Oluştur": "Create","Ad": "Name","Yönlendirme (2222:22)": "Forwarding (2222:22)","Paylaşım": "Sharing","Açık": "On","Platform": "Platform","Özel ISO": "Custom ISO","Sürüm": "Version","Sistem adı": "System name","ISO bağlantısı (URL)": "ISO link (URL)","Web portu": "Web port","RDP portu": "RDP port","VNC portu": "VNC port","Yedek yok": "No backups","Yedek yok.": "No backups.","Anlık görüntü adı": "Snapshot name","Klonun adı": "Name of the clone","Klon": "Clone","ZeroVM kapatıldı. Sekmeyi kapatabilirsiniz.": "ZeroVM has been shut down. You can close this tab.",
 "QEMU Donanım": "QEMU Hardware",
 "QEMU Donanım Türleri": "QEMU Hardware Types",
 "Disk Denetleyici": "Disk Controller",
@@ -747,7 +969,7 @@ const EN_JS={"İşlem kaydı ve otomatik yedek": "Activity log and auto backup",
 "USB Denetleyici": "USB Controller",
 "Ses Kartı": "Sound Card",
 "Ek QEMU Argümanları": "Extra QEMU Arguments",
-"Mimari": "Architecture",
+"Diğer / Retro": "Other / Retro","Mimari": "Architecture","İndirme Paneli": "Downloads","Duraklat": "Pause","Devam Et": "Resume","Henüz bekleyen veya aktif indirme yok.": "No active or paused downloads.","İndiriliyor": "Downloading","Duraklatıldı / Yarım Kaldı": "Paused / Interrupted","Önyükleme (BIOS / UEFI)": "Boot Mode (BIOS / UEFI)","Otomatik": "Auto","İndirilen bağımlılıkları (Docker / WSL2 / QEMU) da kaldır": "Also remove installed dependencies (Docker / WSL2 / QEMU)","ZeroVM klasöründeki her şey ve tüm kullanıcı hesapları silinecek: sistemler, diskler, anlık görüntüler, paylaşılan dosyalar, yedekler, logolar ve hesaplar.": "Everything in ZeroVM and all user accounts will be deleted: systems, disks, snapshots, shared files, backups, logos, and accounts.","Gereksiz bağımlılıkları kaldır": "Remove unused dependencies","ZeroVM tamamen kaldırıldı. Bu sekmeyi kapatabilirsiniz.": "ZeroVM has been completely uninstalled. You can close this tab.",
 "İşlemci": "Processor",
 "Bit": "Bits",
 "Linux & BSD (ARM64)": "Linux & BSD (ARM64)",
@@ -762,6 +984,10 @@ const EN_JS={"İşlem kaydı ve otomatik yedek": "Activity log and auto backup",
 "Yerel Ağda Aç (LAN)": "Open on Local Network (LAN)",
 "Yerel Ağ": "Local Network",
 "Otomatik / Varsayılan": "Auto / Default"," Devam edilsin mi?": " Continue?","için işlem yapılacak.": "will be affected.","ZeroVM klasöründeki her şey silinecek: sistemler, diskler, anlık görüntüler, paylaşılan dosyalar, yedekler ve logolar!": "Everything in the ZeroVM folder will be deleted: systems, disks, snapshots, shared files, backups and logos!","Tüm logolar silinecek (harf rozetine dönülür).": "All logos will be deleted (letter badges return).","Zorla kapatmak veri kaybettirebilir.": "Forcing a shutdown may cause data loss.","Kurulum tamamen bittiyse silin.": "Delete only if the installation has fully finished.","Sistem ve anlık görüntüleri silinecek.": "The system and its snapshots will be deleted."};
+Object.assign(EN_JS,{'Varsayılan':'Default','Ekranı aç':'Open screen'});
+Object.assign(EN_JS,{'Sistemler':'Systems','Sanal makineler':'Virtual machines','İlk kurulum':'Initial setup',
+ 'Donanımınızı kontrol edin, kurulum konumunu seçin ve gerekli bileşenleri yükleyin.':'Check your hardware, choose an installation folder and install the required components.',
+ 'Ayrılan işlemci':'Allocated CPU','Ayrılan bellek':'Allocated RAM','Disk kullanımı':'Disk usage'});
 const t=s=>LANG==='en'&&EN_JS[s]!==undefined?EN_JS[s]:s;
 const RX=[[/^(\d+) çekirdek$/,'$1 cores'],[/^([\d.]+) GB kullanılıyor, (\d+) GB ayrıldı$/,'$1 GB used, $2 GB allocated']];
 function trDom(root){
@@ -776,10 +1002,18 @@ function trDom(root){
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const ST={running:'Çalışıyor',paused:'Duraklatıldı',restarting:'Yeniden başlıyor'};
 const P={
+ search:'<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>',
+ tool:'<path d="M21 7a6 6 0 0 1-8 6L6 20a2 2 0 0 1-3-3l7-7a6 6 0 0 1 7-8l-4 4 4 4 4-4z"/>',
+ theme:'<circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 0 0 18Z"/>',
+ cpu:'<rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/>',
+ ram:'<rect x="2" y="5" width="20" height="13" rx="2"/><path d="M6 9v4m4-4v4m4-4v4m4-4v4M6 18v2m4-2v2m4-2v2m4-2v2"/>',
+ disk:'<path d="m2 14 4-10h12l4 10M6 16h.1M10 16h.1"/><rect x="2" y="12" width="20" height="8" rx="3"/>',
  play:'<polygon points="7 4 20 12 7 20 7 4"/>',stop:'<rect x="5" y="5" width="14" height="14" rx="2"/>',
  refresh:'<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',pause:'<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',
  monitor:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
- sliders:'<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+ sliders:'<circle cx="12" cy="12" r="3"/><path d="M10.3 2h3.4l.5 2.6 1.7 1 2.5-.9 1.7 3-2 1.700v2.200l2 1.700-1.700 3-2.500-.9-1.700 1-.5 2.600h-3.400l-.5-2.600-1.700-1-2.500.9-1.700-3 2-1.700V9.4l-2-1.7 1.7-3 2.500.9 1.700-1z"/>',
+ floppy:'<path d="M4 4h13l3 3v13H4zM8 4v5h8V4M8 20v-6h8v6"/>',
+ eject:'<path d="M12 5l7 9H5zM5 19h14"/>',
  copy:'<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
  save:'<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>',up:'<path d="M12 15V4M7 9l5-5 5 5M4 21h16"/>',
  plus:'<path d="M12 5v14M5 12h14"/>',camera:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
@@ -789,27 +1023,97 @@ const P={
  undo:'<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',box:'<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
  disc:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/>',drive:'<rect x="3" y="14" width="18" height="6" rx="2"/><path d="M3 14l3-9h12l3 9M7 17h.01"/>'};
 const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
-const LG={macos:['#8a93a6','M'],windows:['#2d7fd3','W'],android:['#3ddc84','A'],ios:['#111827','iOS'],ubuntu:['#e2622a','U'],ubuntus:['#e2622a','U'],kubuntu:['#2f8fd0','K'],xubuntu:['#4a6fd8','X'],
- mint:['#6bb34a','M'],zorin:['#2f9fd8','Z'],debian:['#c2335a','D'],fedora:['#3c6eb4','F'],arch:['#2a9ad4','A'],antix:['#c0392b','aX'],cachy:['#2fb5a0','C'],manjaro:['#35b57a','M'],
- gentoo:['#7a6bb8','G'],nixos:['#5277c3','N'],kali:['#3a6ea5','K'],tails:['#8a63d2','T'],suse:['#4fae3c','S'],mx:['#6b7686','MX'],alma:['#2f8f9d','A'],
- rocky:['#10b981','R'],centos:['#9a52c0','C'],slack:['#5c6aa0','S'],alpine:['#2377bd','A'],zima:['#3b82f6','Z'],freebsd:['#c4343c','F'],openbsd:['#d9a21b','O'],netbsd:['#e67e22','N']};
-const osi=(id,name,fam,cls='',inner='')=>{const k=String(id).replace(/_klon\d+$/,'').replace(/_(arm64|armv7|i386)$/,'').replace(/^[a-z]+_/,'');
- const [c,t]=(fam==='macos'||fam==='windows'||fam==='android'||fam==='ios'?LG[fam]:fam==='custom'?null:LG[k])||['#7b8494',String(name||'?').trim().charAt(0).toUpperCase()];
- const ik=fam==='macos'||fam==='windows'||fam==='android'||fam==='ios'?fam:k,img=(S.icons||[]).includes(ik)?`<img src="/icon?token=${T}&key=${encodeURIComponent(ik)}&v=${S.iconv||0}" alt="" onload="this.parentNode.classList.add('has')" onerror="this.remove()">`:'';
- return `<span class="osi ${cls}" style="--c:${c}">${esc(t)}${img}${inner}</span>`};
+""" + core._SCENE_JS + r"""
+function logoKey(k,fam){
+ const icons=S.icons||[];
+ if(fam==='custom')return 'custom_'+k;
+ if(icons.includes(k)&&fam!=='windows')return k;
+ if(fam!=='windows')return ['macos','ios','android'].includes(fam)?fam:k;
+ const version=k.replace(/^windows_?/,'').split('_')[0].replace(/^nt\d+$/,'nt').replace(/^7u$/,'7').replace(/^10l$/,'10');
+ if(icons.includes('windows'+version))return 'windows'+version;
+ const group={101:'classic',203:'classic',30:'classic',31:'9x',311:'9x',95:'9x',98:'9x',me:'9x',nt:'9x',2000:'9x',
+  xp:'xp',2003:'xp',vista:'7',7:'7',2008:'7','2008r2':'7',8:'10',81:'10',10:'10',2012:'10','2012r2':'10',
+  2016:'10',2019:'10',2022:'10',2025:'11',11:'11'}[version];
+ return group?'windows'+group:'windows'
+}
+function fallbackLogo(key,letter){
+ if(!key.startsWith('windows'))return esc(letter);
+ const classic=key==='windowsclassic',flag=/^windows(7|xp|9x)$/.test(key);
+ const panes=classic?'<path fill="#62b8f6" d="M1 3h7v10H1zm9 0h13v10H10zM1 15h7v6H1zm9 0h13v6H10z"/>':
+ flag?['#ff663c','#83be35','#40a8ff','#ffca32'].map((color,i)=>`<path transform="translate(${i%2*10+1} ${Math.floor(i/2)*10+2})" fill="${color}" d="M2 1Q6 -1 11 1L9 10Q5 8 0 10Z"/>`).join(''):
+ '<path fill="#45acff" d="M2 2h9v9H2zm11 0h9v9h-9zM2 13h9v9H2zm11 0h9v9h-9z"/>';
+ return `<svg aria-hidden="true" style="width:100%;height:100%;padding:12%;fill:none;stroke:none;background:var(--surf);border-radius:inherit" viewBox="0 0 24 24">${panes}</svg>`
+}
+const osi=(id,name,fam,cls='',inner='')=>{
+ const {k,color:c,letter:t}=osIdentity(id,name,fam),ik=logoKey(k,fam);
+ const img=(S.icons||[]).includes(ik)?`<img src="/icon?key=${encodeURIComponent(ik)}&v=${S.iconv||0}" alt="" onload="this.parentNode.classList.add('has')" onerror="this.remove()">`:'';
+ return `<span class="osi ${cls}" style="--c:${c}">${fallbackLogo(ik,t)}${img}${inner}</span>`};
 document.querySelectorAll('[data-i]').forEach(e=>e.insertAdjacentHTML('afterbegin',ic(e.dataset.i)));
 document.documentElement.lang=LANG;trDom(document.body);
+async function openDownloads(){const d=document.createElement('dialog');
+ const render=()=>{const list=S.downloads||[];
+  const rows=list.length?list.map(x=>`<div class="item" style="padding:10px 0;align-items:flex-start;flex-direction:column;gap:6px">
+   <div style="display:flex;width:100%;justify-content:space-between;align-items:center;gap:8px">
+    <div><b>${esc(x.vm_name)}</b> <small class="mono" style="color:var(--mute)">(${esc(x.file)})</small></div>
+    <span class="badge" style="font-size:11px">${x.active?t('İndiriliyor'):t('Duraklatıldı / Yarım Kaldı')}</span>
+   </div>
+   <div style="width:100%;display:flex;align-items:center;gap:10px">
+    <div class="pbar-track" style="flex:1"><div class="pbar-fill" style="width:${x.total_mb>0?x.pct:20}%"></div></div>
+    <small class="mono" style="color:var(--mute)">${x.total_mb>0?`${x.pct}% (${x.done_mb}/${x.total_mb} MB)`:`${x.done_mb} MB`}</small>
+   </div>
+   <div class="acts" style="gap:6px">
+    ${x.active?`<button type="button" data-free class="danger" onclick="act('stop_download').then(()=>setTimeout(render,400))">${ic('pause')}${t('Duraklat')}</button>`
+              :`<button type="button" data-free class="primary" onclick="act('resume_download',{file:'${esc(x.file)}'},'${esc(x.vm_id)}');d.close()">${ic('play')}${t('Devam Et')}</button>
+                <button type="button" data-free class="ghost danger" onclick="act('delete_download',{file:'${esc(x.file)}'},'${esc(x.vm_id)}').then(()=>setTimeout(render,300))">${ic('trash')}${t('Sil')}</button>`}
+   </div>
+  </div>`).join(''):`<p class="empty">${t('Henüz bekleyen veya aktif indirme yok.')}</p>`;
+  d.innerHTML=`<h3>${t('İndirme Paneli')}</h3><form method="dialog">${rows}<div class="bar"><button data-free>${LANG==='en'?'Close':'Kapat'}</button></div></form>`;
+ };
+ render();document.body.append(d);const tm=setInterval(()=>{if(d.open)render()},1000);d.onclose=()=>{clearInterval(tm);d.remove()};d.showModal()}
 async function openActivity(){try{const r=await api('/api/activity'),d=document.createElement('dialog');
  d.innerHTML=`<h3>${t('Otomatik yedek')}</h3><form method="dialog"><p class="hint">${t('Kapalı sistemler yedeklenir. Panel açık olmalıdır.')}</p><label>${t('Kaç saatte bir (0 = kapalı)')}<input name="h" type="number" min="0" max="720" value="${r.auto.hours}"></label><label>${t('Saklanacak kopya')}<input name="k" type="number" min="1" max="30" value="${r.auto.keep}"></label><div class="bar"><button data-free>${LANG==='en'?'Close':'Kapat'}</button><button type="button" class="primary" data-free data-save>${t('Kaydet')}</button></div><h3 style="padding:0">${t('İşlem kaydı')}</h3><div style="max-height:40vh;overflow:auto;font-size:12px">${r.entries.map(e=>`<div>${esc(e.time)} · <b>${esc(e.action)}</b> ${esc(e.target)} · ${esc(e.status)} ${esc(e.detail||'')}</div>`).join('')||t('Henüz işlem kaydı yok.')}</div></form>`;
  document.body.append(d);d.onclose=()=>d.remove();
  d.querySelector('[data-save]').onclick=async()=>{if(await act('auto_backup',{hours:d.querySelector('[name=h]').value,keep:d.querySelector('[name=k]').value},null))d.close()};
  d.showModal()}catch(x){alert(x.message)}}
-let S={vms:[],catalog:[],backups:[]},sel=null,last='';
+let S={vms:[],catalog:[],menu:[],backups:[]},sel=null,last='';
 const ask=m=>confirm(t(m)+t(' Devam edilsin mi?'));
 async function setLang(l){if(await act('set_lang',{lang:l}))location.reload()}
-async function api(url,opt={}){const r=await fetch(url,{...opt,headers:{'X-Token':T}});if(r.status===403){location.reload()}const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+let ending=false;
+async function api(url,opt={}){const r=await fetch(url,{...opt,headers:{'X-Token':T}});if(r.status===403&&!ending)location.reload();const j=await r.json();if(!r.ok)throw Error(j.error);return j}
 async function pickHome(targetId='w-home',applyHome=true){try{const el=$(targetId);const r=await api('/api/action',{method:'POST',body:JSON.stringify({action:'pick_home',id:null,data:{current:el?.value||'',apply:applyHome}})});if(r.path&&el)el.value=r.path;if(applyHome)poll()}catch(e){alert(e.message)}}
-async function act(action,data,id=sel){return api('/api/action',{method:'POST',body:JSON.stringify({action,id:['create','restore','stats','setup','save_app_settings','welcome_install','refresh_welcome','pick_home','clear_log','reboot_pc','uninstall','quit','open_backups','open_home','open_icons','fetch_icons','delete_icons','set_lang'].includes(action)?null:id,data})}).then(r=>{if(action==='quit'){document.body.className='bye';document.body.textContent=t('ZeroVM kapatıldı. Sekmeyi kapatabilirsiniz.');return true}poll();return true}).catch(e=>{alert(e.message);return false})}
+async function act(action,data,id=sel){
+ if(action==='uninstall'||action==='quit')return finishSession(action,data);
+ const globalActions=['create','restore','stats','setup','save_app_settings','welcome_install','refresh_welcome','set_engine','cleanup_unused_deps','pick_home','clear_log','stop_download','reboot_pc','quit','open_backups','open_home','open_icons','fetch_icons','delete_icons','set_lang'];
+ try{
+  await api('/api/action',{method:'POST',body:JSON.stringify({action,id:globalActions.includes(action)?null:id,data})});
+  poll();return true
+ }catch(e){alert(e.message);return false}
+}
+""" + core._END_JS + r"""
+function farewell(state,detail='',action='uninstall'){
+ const en=LANG==='en';
+ const [status,title,text]=action==='quit'?{
+  pending:en?['In progress','Closing ZeroVM','Waiting for the dashboard to shut down.']:['İşlem sürüyor','ZeroVM kapatılıyor','Yönetim panelinin kapanması bekleniyor.'],
+  done:en?['Dashboard offline','See you next time','Your virtual machines have not been deleted. You can close this tab.']:['Yönetim paneli kapalı','Tekrar görüşmek üzere','Sanal makinelerin silinmedi. Bu sekmeyi kapatabilirsin.'],
+  error:en?['Check required','Shutdown could not be confirmed','Check the dashboard or terminal.']:['Kontrol gerekli','Kapanış doğrulanamadı','Yönetim panelini veya terminali kontrol et.']
+ }[state]:{
+  pending:en?['In progress','Removing ZeroVM','Please keep this tab open until removal finishes.']:['İşlem sürüyor','ZeroVM kaldırılıyor','İşlem tamamlanana kadar bu sekmeyi açık tutun.'],
+  done:en?['Completed','ZeroVM removed','The dashboard has shut down. You can close this tab.']:['Tamamlandı','ZeroVM kaldırıldı','Yönetim paneli kapatıldı. Bu sekmeyi kapatabilirsiniz.'],
+  error:en?['Check required','Removal could not be confirmed','Check the terminal and any remaining files before trying again.']:['Kontrol gerekli','Kaldırma doğrulanamadı','Tekrar denemeden önce terminali ve kalan dosyaları kontrol edin.']
+ }[state];
+ endCard(state,status,title,text,detail)
+}
+async function finishSession(action,data){
+ if(ending)return;
+ ending=true;clearTimeout(pollTimer);requestId++;
+ farewell('pending','',action);
+ try{
+  const result=await api('/api/action',{method:'POST',body:JSON.stringify({action,data})});
+  const ok=action==='quit'?result.ok:result.uninstalled;
+  farewell(ok?'done':'error',result.error,action);
+  return !!ok
+ }catch(e){farewell('error',e.message,action);return false}
+}
 async function logout(){await fetch('/logout',{method:'POST',headers:{'X-Token':T}});location.reload()}
 function openAcc(b){const d=$('acc');d.showModal();const r=b.getBoundingClientRect();d.style.left=Math.max(8,Math.min(r.left,innerWidth-d.offsetWidth-8))+'px';d.style.bottom=Math.max(8,innerHeight-r.top+8)+'px'}
 function accView(edit){$('acc-home').hidden=edit;$('acc-edit').hidden=!edit;if($('acc-users'))$('acc-users').hidden=true;if(edit)$('acc-edit').display.focus()}
@@ -822,148 +1126,316 @@ async function userOp(op,user,btn){const f=$('acc-users'),msg=$('usererr');msg.t
 function accReset(){$('acc-users')?.reset();$('acc-edit').reset();$('accerr').textContent='';accView(false)}
 async function switchAcc(user){try{await api('/switch',{method:'POST',body:JSON.stringify({user})});location.reload()}catch(x){alert(x.message)}}
 async function saveAcc(e){e.preventDefault();try{await api('/account',{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(e.target)))});location.reload()}catch(x){document.getElementById('accerr').textContent=x.message}}
-async function poll(){try{S=await api('/api/state');draw()}catch(e){}}
+let pollTimer,requestId=0;
+async function poll(){
+ if(ending)return;
+ clearTimeout(pollTimer);
+ const id=++requestId;
+ try{
+  const state=await api('/api/state');
+  if(id!==requestId||!$('status'))return;
+  S=state;draw();
+  if(!$('status'))return;
+  document.querySelector('aside').inert=false;
+  $('status').hidden=true;
+ }catch(e){
+  if(id!==requestId||!$('status'))return;
+  console.error(e);last='';
+  $('status').textContent=LANG==='en'?'Could not refresh ZeroVM. Retrying…':'ZeroVM yenilenemedi. Yeniden deneniyor…';
+  $('status').hidden=false;
+ }
+ if($('status'))pollTimer=setTimeout(poll,S.busy||(S.first_run&&(!S.welcome?.deps||!S.welcome?.specs))?600:3000)
+}
 function named(action,title,value){const n=prompt(t(title),value);if(n)act(action,{name:n})}
 function restoreBk(){$('bk').value?act('restore',{name:$('bk').value}):alert(t('Yedek yok.'))}
-const panel=(title,action,body,attrs='')=>`<section class="panel" ${attrs}><header><h3>${title}</h3>${action}</header><div class="body">${body}</div></section>`;
-function drawProg(p,prefix='pbar'){const box=$(prefix);if(!box)return;if(!p||!p.active){box.hidden=true;return}box.hidden=false;$(prefix+'-lbl').textContent=p.label||'';$(prefix+'-pct').textContent=p.total_mb>0?`${p.pct}% (${p.done_mb} / ${p.total_mb} MB)`:`${p.done_mb} MB`;$(prefix+'-fill').style.width=(p.total_mb>0?p.pct:35)+'%'}
-function draw(){draw0();trDom(document.body)}
+const art=$('art').innerHTML;
+const panelIcons={'Donanım':'cpu','Anlık görüntüler':'camera','Dosya paylaşımı':'folder','Sistem Özellikleri':'monitor','Gerekli Programlar ve Bağımlılıklar':'tool','Kurulum Konumu':'folder','Sanallaştırma Motoru':'cpu','Akıcı Çalışacak Sanal Makineler':'chart'};
+const panel=(title,action,body,attrs='')=>`<section class="panel" ${attrs}><header><h3>${panelIcons[title]?ic(panelIcons[title]):''}${title}</h3>${action}</header><div class="body">${body}</div></section>`;
+function metric(icon,label,value,total,unit){
+ const pct=total>0?Math.min(100,Math.max(0,Number(value)/total*100)):0;
+ return `<section class="metric" style="--pct:${pct}"><header>${ic(icon)}${t(label)}</header><strong>${esc(value)} ${unit}</strong><small>/ ${esc(total)} ${unit}</small>
+ <svg class="ring" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="22"/><circle class="value" pathLength="100" cx="26" cy="26" r="22"/></svg>
+ <div class="meter"><i style="width:${pct}%"></i></div></section>`
+}
+function drawProg(p,prefix='pbar'){const box=$(prefix);if(!box)return;if(!p||!p.active){box.hidden=true;return}box.hidden=false;box.classList.toggle('indet',!!p.indeterminate);$(prefix+'-lbl').textContent=p.label||'';$(prefix+'-pct').textContent=p.indeterminate?p.elapsed:p.total_mb>0?`${p.pct}% (${p.done_mb} / ${p.total_mb} MB)`:`${p.done_mb} MB`;$(prefix+'-fill').style.width=(p.total_mb>0?p.pct:35)+'%'}
+function updateLog(el){
+ if(!el||el.textContent===S.log)return;
+ const follow=el.scrollHeight-el.clientHeight-el.scrollTop<8;
+ el.textContent=S.log;
+ if(follow)el.scrollTop=el.scrollHeight
+}
+function draw(){
+ draw0();
+ if(S.busy){
+  document.querySelectorAll('button:enabled:not([data-free])').forEach(b=>{b.dataset.busyLock='';b.disabled=true})
+ }else{
+  document.querySelectorAll('[data-busy-lock]').forEach(b=>{delete b.dataset.busyLock;b.disabled=false})
+ }
+ trDom(document.body)
+}
 function draw0(){
- $('log').textContent=S.log;$('log').scrollTop=1e9;$('busy').hidden=!S.busy;
+ if(S.uninstalled){farewell('done');return}
+ updateLog($('log'));$('busy').hidden=!S.busy;
  drawProg(S.progress,'pbar');drawProg(S.progress,'w-pbar');
- if($('w-log')){$('w-log').textContent=S.log;$('w-log').scrollTop=1e9}
- document.querySelectorAll('button:not([data-free])').forEach(b=>b.disabled=S.busy);
- const key=JSON.stringify([S.first_run,S.welcome,S.vms,S.backups,S.busy,sel,$('q').value,S.icons,S.iconv]);if(key===last)return;last=key;
+ updateLog($('w-log'));
+ if($('dl-cnt')){$('dl-cnt').textContent=(S.downloads&&S.downloads.length)?`(${S.downloads.length})`:''}
+ if(!S.vms.some(v=>v.id===sel))sel=S.vms[0]?.id??null;
+ const key=JSON.stringify([S.app_settings?.engine,S.first_run,S.welcome,S.vms,S.backups,S.host,sel,S.icons,S.iconv]);if(key===last)return;last=key;
  document.body.classList.toggle('onboard',!!S.first_run);
  $('welcome-screen').hidden=!S.first_run;
  if(S.first_run&&S.welcome){
-  const w=S.welcome,sp=w.specs,allOk=w.deps.every(d=>d.ok);
-  const depRows=w.deps.map(d=>`<div class="item"><span>${esc(d.name)}</span><strong style="color:${d.ok?'#22c55e':'#ef4444'}">${d.ok?'✓':'✗'}</strong></div>`).join('');
+  const w=S.welcome,sp=w.specs||{home_dir:S.app_settings.home_dir},allOk=(w.deps||[]).every(d=>d.ok),wait=`<div class="item"><span class="spin"></span><span>${t('Kontrol ediliyor...')}</span></div>`;
+  const depRows=!w.deps?wait:w.deps.map(d=>`<div class="item"><span>${esc(d.name)}</span><strong style="color:${d.ok?'#22c55e':'#ef4444'}">${d.ok?'✓':'✗'}</strong></div>`).join('');
   const recRows=w.recs.map(r=>`<div class="item"><span>${esc(r.name)}</span><small style="color:${r.ok?'#22c55e':'#f59e0b'}">${r.ok?'✓':'!'} ${esc(t(r.note))}</small></div>`).join('');
-  $('welcome-screen').innerHTML=`<div class="top"><div class="brand" style="padding:0"><span class="mark"></span>ZeroVM</div><div><h2>ZeroVM Karşılama ve İlk Kurulum</h2><div class="sub"><span>Kurulum tamamlandığında bu ekran bir daha gösterilmez.</span></div></div><span class="sp"></span><select id="lang" aria-label="Dil / Language" onchange="setLang(this.value)"><option value="tr">Türkçe</option><option value="en">English</option></select><button class="ghost" onclick="act('refresh_welcome')">${ic('refresh')}Yenile</button></div>
+  $('welcome-screen').innerHTML=`<div class="top"><div class="brand" style="padding:0"><span class="mark"></span>ZeroVM</div><span class="sp"></span><select id="lang" aria-label="Dil / Language" onchange="setLang(this.value)"><option value="tr">Türkçe</option><option value="en">English</option></select><button class="ghost" onclick="act('refresh_welcome')">${ic('refresh')}Yenile</button></div>
+  <div class="intro"><div><h2>İlk kurulum</h2><p>Donanımınızı kontrol edin, kurulum konumunu seçin ve gerekli bileşenleri yükleyin.</p></div>${art}</div>
   <div class="cols">
-   ${panel('Sistem Özellikleri','',`<dl class="kv"><dt>İşletim Sistemi</dt><dd>${esc(sp.os)}</dd><dt>İşlemci</dt><dd>${esc(sp.cpu_name)} (${sp.cpu_cores})</dd><dt>Bellek</dt><dd>${sp.ram_gb} GB</dd><dt>Ekran Kartı</dt><dd>${esc(sp.gpu_name==='Bilinmiyor'?t('Bilinmiyor'):sp.gpu_name)}</dd><dt>Sanallaştırma</dt><dd>${sp.kvm?t('AKTİF'):t('KAPALI')}</dd></dl>`)}
+   ${panel('Sistem Özellikleri','',!w.specs?wait:`<dl class="kv"><dt>İşletim Sistemi</dt><dd>${esc(sp.os)}</dd><dt>İşlemci</dt><dd>${esc(sp.cpu_name)} (${sp.cpu_cores})</dd><dt>Bellek</dt><dd>${sp.ram_gb} GB</dd><dt>Ekran Kartı</dt><dd>${esc(sp.gpu_name==='Bilinmiyor'?t('Bilinmiyor'):sp.gpu_name)}</dd><dt>Sanallaştırma</dt><dd>${sp.kvm?t('AKTİF'):t('KAPALI')}</dd></dl>`)}
    ${panel('Gerekli Programlar ve Bağımlılıklar','',depRows)}
-   ${panel('Akıcı Çalışacak Sanal Makineler','',recRows)}
-   ${panel('Kurulum Konumu','',`<label style="display:block;margin:8px 0">ZeroVM Klasörü<div style="display:flex;gap:8px;margin-top:6px"><input id="w-home" value="${esc(sp.home_dir)}" style="flex:1;margin:0"><button type="button" onclick="pickHome()">${ic('folder')}Klasör Seç...</button></div></label><div class="bar" style="margin:12px 0 0"><button class="primary" onclick="act('welcome_install',{home_dir:$('w-home').value})">${ic('play')}${allOk?'Başla':'Eksikleri Kur ve Başla'}</button>${w.need_reboot?`<button class="ghost" onclick="ask('Bilgisayar yeniden başlatılacak.')&&act('reboot_pc')">${ic('refresh')}Bilgisayarı Yeniden Başlat</button>`:''}</div>`)}
+   ${panel('Akıcı Çalışacak Sanal Makineler','',w.specs?recRows:wait)}
+   ${w.engine?panel('Sanallaştırma Motoru','',`<select id="w-engine" style="width:100%" onchange="act('set_engine',{engine:this.value})"><option value="docker" ${w.engine==='docker'?'selected':''}>${t('Docker (tüm sistemler)')}</option><option value="qemu" ${w.engine==='qemu'?'selected':''}>${t('QEMU (Docker gerekmez)')}</option><option value="both" ${w.engine==='both'?'selected':''}>${t('İkisi birden')}</option></select><p class="sub">${t('QEMU seçeneği BSD, Android ve doğrudan .iso bağlantılı sistemleri kurar. Windows ve macOS için Docker gerekir.')}</p>`):''}
+   ${panel('Kurulum Konumu','',`<label style="display:block;margin:8px 0">ZeroVM Klasörü<div style="display:flex;gap:8px;margin-top:6px"><input id="w-home" value="${esc(sp.home_dir)}" style="flex:1;margin:0"><button type="button" onclick="pickHome()">${ic('folder')}Klasör Seç...</button></div></label><div class="bar" style="margin:12px 0 0"><button class="primary" ${w.deps?'':'disabled data-free'} onclick="act('welcome_install',{home_dir:$('w-home').value})">${ic('play')}${allOk?'Başla':'Eksikleri Kur ve Başla'}</button>${w.need_reboot?`<button class="ghost" onclick="ask('Bilgisayar yeniden başlatılacak.')&&act('reboot_pc')">${ic('refresh')}Bilgisayarı Yeniden Başlat</button>`:''}</div>`)}
   </div>
   <div id="w-pbar" class="pbar" hidden><div class="pbar-meta"><span id="w-pbar-lbl"></span><span id="w-pbar-pct"></span></div><div class="pbar-track"><div id="w-pbar-fill" class="pbar-fill"></div></div></div>
   <pre id="w-log">${esc(S.log)}</pre>`;
   drawProg(S.progress,'w-pbar');
   $('lang').value=LANG;
-  document.querySelectorAll('button:not([data-free])').forEach(x=>x.disabled=S.busy);return
+  return
  }
- if(!S.vms.some(v=>v.id===sel))sel=S.vms[0]?.id??null;
- $('bk').innerHTML=S.backups.length?S.backups.map(b=>`<option>${esc(b)}</option>`).join(''):'<option value="">Yedek yok</option>';
- const shown=S.vms.filter(v=>v.name.toLowerCase().includes($('q').value.toLowerCase()));
- $('list').innerHTML=shown.length?shown.map(v=>`<div class="vm ${v.id===sel?'on':''}" data-id="${esc(v.id)}" tabindex="0">${osi(v.id,v.name,v.family,'','<i class="dot '+esc(v.state)+'"></i>')}<div><b>${esc(v.name)}</b><small><span>${ST[v.state]||'Kapalı'}</span><span>${v.cfg.ram_gb} GB${v.arch==='arm64'?' · ARM64':''}</span></small></div></div>`).join(''):`<p class="empty">${S.vms.length?'Eşleşen sistem yok.':'Henüz sistem yok.'}</p>`;
- document.querySelectorAll('.vm').forEach(d=>{d.onclick=()=>{sel=d.dataset.id;draw()};d.onkeydown=e=>{if(e.key==='Enter')d.click()}});
- const v=S.vms.find(x=>x.id===sel);
- if(!v){$('view').innerHTML=`<div class="welcome"><h2>Henüz sistem yok</h2><p>Bir işletim sistemi seçerek ilk sanal makinenizi kurun.</p><button class="primary" onclick="newVM()">${ic('plus')}Yeni sistem</button></div>`;document.querySelectorAll('button:not([data-free])').forEach(x=>x.disabled=S.busy);return}
+ const backup=$('bk').value;
+ $('bk').innerHTML=S.backups.length?S.backups.map(b=>`<option value="${esc(b)}">${esc(b)}</option>`).join(''):'<option value="">Yedek yok</option>';
+ if(S.backups.includes(backup))$('bk').value=backup;
+ drawList();
+ drawSelected()
+}
+function drawList(){
+ const query=$('q').value.trim().toLowerCase();
+ const shown=S.vms.filter(v=>v.name.toLowerCase().includes(query));
+ $('list').innerHTML=shown.length?shown.map(v=>`<div class="vm ${v.id===sel?'on':''}" data-id="${esc(v.id)}" tabindex="0">${osi(v.id,v.name,v.family,'','<i class="dot '+esc(v.state)+'"></i>')}<div><b title="${esc(v.name)}">${esc(v.name)}</b><small><span>${ST[v.state]||'Kapalı'}</span><span>${v.cfg.ram_gb} GB${v.arch==='arm64'?' · ARM64':''}</span></small></div></div>`).join(''):`<p class="empty">${S.vms.length?'Eşleşen sistem yok.':'Henüz sistem yok.'}</p>`;
+ document.querySelectorAll('.vm').forEach(d=>{
+  d.setAttribute('role','button');d.setAttribute('aria-pressed',d.dataset.id===sel);
+  d.onclick=()=>{sel=d.dataset.id;draw();document.querySelector('.scroll').scrollTop=0};
+  d.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();d.click()}}
+ });
+}
+let rfbModule;
+class LiveMonitor extends HTMLElement{
+ connectedCallback(){
+  const id=this.dataset.id;
+  this.innerHTML=`<a class="monitor" target="_blank" rel="noopener" href="/viewer?id=${encodeURIComponent(id)}" aria-label="${LANG==='en'?'Open live screen in new tab':'Canlı ekranı yeni sekmede aç'}">
+    <span class="monitor-shell"><span class="monitor-screen"></span><span class="monitor-status" role="status"></span><i class="monitor-pointer" hidden></i></span>
+    <i class="monitor-live"></i><span class="monitor-open">${ic('monitor')}</span></a>`;
+  this.screen=this.querySelector('.monitor-screen');
+  this.message=this.querySelector('.monitor-status');
+  this.message.textContent=LANG==='en'?'Connecting…':'Bağlanıyor…';
+  if(window.BroadcastChannel){
+   this.channel=new BroadcastChannel('zvm-pointer-'+id);
+   this.channel.onmessage=({data})=>{
+    const canvas=this.screen.querySelector('canvas'),pointer=this.querySelector('.monitor-pointer');
+    pointer.hidden=!canvas||!data||data.some(n=>n<0||n>1);
+    if(pointer.hidden)return;
+    const r=canvas.getBoundingClientRect(),box=this.screen.getBoundingClientRect();
+    pointer.style.left=r.left-box.left+r.width*data[0]+'px';
+    pointer.style.top=r.top-box.top+r.height*data[1]+'px'
+   }
+  }
+  this.connect()
+ }
+ async connect(){
+  try{
+   rfbModule??=import('https://cdn.jsdelivr.net/gh/novnc/noVNC@v1.6.0/core/rfb.js');
+   const {default:RFB}=await rfbModule;
+   if(!this.isConnected)return;
+   const url=new URL('/screen-stream',location.href);
+   url.protocol=location.protocol==='https:'?'wss:':'ws:';url.searchParams.set('id',this.dataset.id);
+   const rfb=this.client=new RFB(this.screen,url.href,{shared:true});
+   rfb.viewOnly=true;rfb.focusOnClick=false;rfb.resizeSession=false;rfb.scaleViewport=true;rfb.qualityLevel=3;
+   rfb.addEventListener('connect',()=>{
+    this.message.hidden=true;this.firstElementChild.classList.add('ready')
+   });
+   rfb.addEventListener('disconnect',()=>{if(this.client===rfb)this.retry()})
+  }catch(e){rfbModule=null;this.retry()}
+ }
+ retry(){
+  if(!this.isConnected)return;
+  this.firstElementChild.classList.remove('ready');
+  this.message.hidden=false;this.message.textContent=LANG==='en'?'Reconnecting…':'Yeniden bağlanılıyor…';
+  clearTimeout(this.timer);this.timer=setTimeout(()=>this.connect(),4000)
+ }
+ disconnectedCallback(){
+  clearTimeout(this.timer);this.channel?.close();
+  const old=this.client;this.client=null;old?.disconnect()
+ }
+}
+customElements.define('live-monitor',LiveMonitor);
+function drawSelected(){
+ const running=S.vms.filter(vm=>vm.state==='running').length;
+ $('machine-count').textContent=S.vms.length;
+ $('total').innerHTML=`<i class="dot ${running?'running':''}"></i>${running} / ${S.vms.length} ${LANG==='en'?'running':'çalışıyor'}`;
+ const v=S.vms.find(x=>x.id===sel),view=$('view');
+ if(!v){
+  document.body.style.removeProperty('--vm-color');delete view.dataset.vm;
+  if(!view.querySelector('.welcome'))view.innerHTML=`<div class="welcome">${art}<h2>Henüz sistem yok</h2><p>Bir işletim sistemi seçerek ilk sanal makinenizi kurun.</p><button class="primary" onclick="newVM()">${ic('plus')}Yeni sistem</button></div>`;
+  return
+ }
  const c=v.cfg,b=(a,t,k='',i='')=>`<button class="${k}" onclick="act('${a}')">${i?ic(i):''}${t}</button>`,sb=(a,t,k='',i='')=>`<button class="${k}" onclick="startVM('${a}')">${i?ic(i):''}${t}</button>`;
  const snaps=v.snapshots.length?v.snapshots.map((n,i)=>`<div class="item"><span>${esc(n)}</span><span class="acts"><button class="ico" title="Geri dön" aria-label="Geri dön" onclick="snap('snap_restore',${i})">${ic('undo')}</button><button class="ico danger" title="Sil" aria-label="Sil" onclick="snap('snap_delete',${i})">${ic('trash')}</button></span></div>`).join(''):'<p class="empty">Henüz anlık görüntü yok.</p>';
  const files=v.files.map(n=>`<div class="item"><span>${esc(n)}</span><a class="btn ico" title="İndir" aria-label="İndir" href="/download?token=${T}&id=${encodeURIComponent(v.id)}&name=${encodeURIComponent(n)}">${ic('save')}</a></div>`).join('');
- $('view').innerHTML=`<div class="head">${osi(v.id,v.name,v.family,'lg')}<div><h2>${esc(v.name)}</h2><div class="sub"><span class="badge"><span class="dot ${esc(v.state)}"></span>${ST[v.state]||'Kapalı'}</span><span class="path">${esc(v.path)}</span></div></div></div>
- <div class="bar">${sb('web','Başlat','primary','play')}${v.family==='ios'?sb('rdp','Safe Mode','','monitor'):sb('rdp','RDP / VNC','','monitor')}${b('stop','Kapat','','stop')}${b('restart','Yeniden başlat','','refresh')}${v.family==='ios'?'':(v.state==='paused'?b('unpause','Devam ettir','','play'):b('pause','Duraklat','','pause'))}<span class="sp"></span>
+ view.classList.toggle('enter',view.dataset.vm!==v.id);view.dataset.vm=v.id;
+ // Keep the scene mounted when polls change files, snapshots or VM state.
+ if(!view.querySelector('.head'))view.innerHTML='<div class="head"><div class="identity"></div><vm-scene aria-hidden="true"></vm-scene></div>';
+ const head=view.firstElementChild;
+ head.querySelector('vm-scene').show(v);
+ const live=v.screen&&['running','paused'].includes(v.state);
+ const current=head.querySelector('live-monitor');
+ if(!live||current?.dataset.id!==v.id){
+  current?.remove();
+  if(live){
+   const monitor=document.createElement('live-monitor');monitor.dataset.id=v.id;
+   monitor.style.display='contents';head.append(monitor)
+  }
+ }
+ head.querySelector('.identity').innerHTML=`${osi(v.id,v.name,v.family,'lg')}<div>
+ <div class="eyebrow"><span class="badge"><span class="dot ${esc(v.state)}"></span>${ST[v.state]||'Kapalı'}</span>${esc(v.arch||'x86_64')}</div>
+ <h2>${esc(v.name)}</h2><span class="path">${esc(v.path)}</span></div>`;
+ const controls=`
+ <div class="bar">${sb('web',live||v.state==='running'?'Ekranı aç':'Başlat','primary',live||v.state==='running'?'monitor':'play')}${v.family==='ios'?sb('rdp','Safe Mode','','monitor'):sb('rdp',v.screen?'VNC':'RDP / VNC','','monitor')}${b('stop','Kapat','','stop')}${b('restart','Yeniden başlat','','refresh')}${v.family==='ios'?'':(v.state==='paused'?b('unpause','Devam ettir','','play'):b('pause','Duraklat','','pause'))}<span class="sp"></span>
  <button class="ghost danger" onclick="ask('Zorla kapatmak veri kaybettirebilir.')&&act('kill')">${ic('power')}Zorla kapat</button></div>
+ <div class="metrics">
+ ${metric('cpu','Ayrılan işlemci',c.cpu_cores,S.host.cpu,'vCPU')}
+ ${metric('ram','Ayrılan bellek',c.ram_gb,S.host.ram,'GB')}
+ ${metric('disk','Disk kullanımı',v.size,c.disk_gb,'GB')}
+ </div>
  <div class="cols">
- ${panel('Donanım',`<button class="ghost" onclick="settings()">${ic('sliders')}Ayarlar</button>`,`<dl class="kv"><dt>Mimari</dt><dd>${esc(v.arch||'x86_64')}${(v.arch&&S.host?.arch&&v.arch!==S.host.arch&&!(v.arch==='i386'&&S.host.arch==='x86_64'))?` <small style="color:#f59e0b">(${t('Çapraz mimari (yavaş TCG modu)')})</small>`:''}</dd><dt>Bellek</dt><dd>${c.ram_gb} GB</dd><dt>İşlemci</dt><dd>${c.cpu_cores} çekirdek</dd><dt>Disk</dt><dd>${v.size} GB kullanılıyor, ${c.disk_gb} GB ayrıldı</dd><dt>QEMU Donanım</dt><dd class="mono">${esc(v.hw_summary||t('Varsayılan'))}</dd><dt>Ağ Erişimi</dt><dd class="mono">${c.lan_access?`${t('Yerel Ağ')}: <code>http://${esc(S.host?.lan_ip||'127.0.0.1')}:${c.web_port}</code>`:t('Yalnızca Localhost (127.0.0.1)')}</dd><dt>Portlar</dt><dd class="ports"><span>Web <code>${c.web_port}</code></span><span>RDP <code>${c.rdp_port}</code></span><span>VNC <code>${c.vnc_port}</code></span></dd><dt>Yönlendirme</dt><dd class="mono">${esc(c.extra_ports||'yok')}</dd><dt>Not</dt><dd>${esc(c.notes||'yok')}</dd></dl>`)}
+ ${panel('Donanım',`<button class="ghost" onclick="settings()">${ic('sliders')}Ayarlar</button>`,`<dl class="kv">
+ <dt>Mimari</dt><dd>${esc(v.arch||'x86_64')}${(v.arch&&S.host?.arch&&v.arch!==S.host.arch&&!(v.arch==='i386'&&S.host.arch==='x86_64'))?` <small style="color:var(--warn)">(${t('Çapraz mimari (yavaş TCG modu)')})</small>`:''}</dd>
+ <dt>QEMU Donanım</dt><dd class="mono">${esc(v.hw_summary||t('Varsayılan'))}</dd>
+ <dt>Ağ Erişimi</dt><dd class="mono">${c.lan_access?`${t('Yerel Ağ')}: <code>http://${esc(S.host?.lan_ip||'127.0.0.1')}:${c.web_port}</code>`:t('Yalnızca Localhost (127.0.0.1)')}</dd>
+ <dt>Portlar</dt><dd class="ports"><span>Web <code>${c.web_port}</code></span><span>RDP <code>${c.rdp_port}</code></span><span>VNC <code>${c.vnc_port}</code></span></dd>
+ <dt>Yönlendirme</dt><dd class="mono">${esc(c.extra_ports||'yok')}</dd><dt>Not</dt><dd>${esc(c.notes||'yok')}</dd></dl>`)}
  ${panel('Anlık görüntüler',`<button class="ghost" onclick="named('snap_take','Anlık görüntü adı',new Date().toLocaleDateString(LANG))">${ic('camera')}Görüntü al</button>`,snaps)}
  ${panel('Dosya paylaşımı',`<button class="ghost" onclick="act('open_shared')">${ic('folder')}Klasörü aç</button>`,`${files}<div class="drop">Dosyaları buraya bırakın<br><label class="btn">${ic('up')}Dosya seç<input type="file" multiple onchange="upload(this.files)"></label></div><small class="help">${esc(v.help)}</small>`,'id="drop"')}
  </div>
- <div class="tools"><div class="lbl">Araçlar</div><div class="bar"><button onclick="named('clone','Klonun adı',t('Klon'))">${ic('copy')}Klonla</button>${b('backup','Yedek al','','save')}${b('logs','Günlükleri göster','','term')}${b('open_storage','Depolama klasörü','','drive')}${b('update','İmajı güncelle','','refresh')}<button onclick="ask('Kurulum tamamen bittiyse silin.')&&act('cleanup')">${ic('disc')}ISO temizle</button><span class="sp"></span><button class="ghost danger" onclick="ask('Sistem ve anlık görüntüleri silinecek.')&&act('delete')">${ic('trash')}Sistemi sil</button></div></div>`;
+ <div class="tools"><div class="lbl">Araçlar</div><div class="bar"><button onclick="named('clone','Klonun adı',t('Klon'))">${ic('copy')}Klonla</button>${b('backup','Yedek al','','save')}${b('logs','Günlükleri göster','','term')}${v.floppies?`<button onclick="named('floppy',${esc(JSON.stringify('Disket dosyası: '+v.floppies.join(', ')))},${esc(JSON.stringify(v.floppies[1]||v.floppies[0]||''))})">${ic('floppy')}Disket değiştir</button><button onclick="act('floppy',{name:''})">${ic('eject')}Disketi çıkar</button>`:''}${b('open_storage','Depolama klasörü','','drive')}${b('update','İmajı güncelle','','refresh')}<button onclick="ask('Kurulum tamamen bittiyse silin.')&&act('cleanup')">${ic('disc')}ISO temizle</button><span class="sp"></span><button class="ghost danger" onclick="ask('Sistem ve anlık görüntüleri silinecek.')&&act('delete')">${ic('trash')}Sistemi sil</button></div></div>`;
+ while(head.nextSibling)head.nextSibling.remove();
+ head.insertAdjacentHTML('afterend',controls);
  const d=$('drop');d.ondragover=e=>{e.preventDefault();d.classList.add('over')};d.ondragleave=()=>d.classList.remove('over');d.ondrop=e=>{e.preventDefault();d.classList.remove('over');upload(e.dataTransfer.files)};
- document.querySelectorAll('button:not([data-free])').forEach(x=>x.disabled=S.busy)}
+}
 function snap(a,i){const n=S.vms.find(v=>v.id===sel).snapshots[i];if(ask(`'${n}' ${t('için işlem yapılacak.')}`))act(a,{name:n})}
 async function upload(files){const id=sel;for(const f of files){try{await api(`/upload?id=${encodeURIComponent(id)}&name=${encodeURIComponent(f.name)}`,{method:'POST',body:f})}catch(e){alert(e.message)}}poll()}
 function form(title,fields,save,ok='Kaydet'){const d=$('dlg');d.innerHTML=`<h3>${title}</h3><form method="dialog">${fields}<div class="bar"><button class="ghost" value="no" formnovalidate>Vazgeç</button><button class="primary" value="ok">${ok}</button></div></form>`;
  trDom(d);d.returnValue='';d.onclose=()=>{if(d.returnValue==='ok')save(Object.fromEntries(new FormData(d.querySelector('form'))))};d.showModal()}
 const inp=(n,t,v='')=>`<label>${t}<input name="${n}" value="${esc(v)}"></label>`,trio=(...a)=>`<div class="trio">${a.join('')}</div>`,duo=(...a)=>`<div class="duo">${a.join('')}</div>`;
-function qemuHwFields(cfg={}){const hw=S.qemu_hw||[];
+function qemuHwFields(cfg={},skipBoot=false){const hw=(S.qemu_hw||[]).filter(x=>!(skipBoot&&x.key==='boot_mode'));
  const selH=(k,l,opts)=>`<label>${t(l)}<select name="${k}">${opts.map(o=>`<option value="${esc(o)}" ${(cfg[k]||'')===o?'selected':''}>${o?esc(o):t('Otomatik / Varsayılan')}</option>`).join('')}</select></label>`;
  const rows=[];for(let i=0;i<hw.length;i+=2){const a=hw[i],b=hw[i+1];rows.push(b?duo(selH(a.key,a.label,a.options),selH(b.key,b.label,b.options)):selH(a.key,a.label,a.options))}
  return `<details class="hw"><summary>${t('QEMU Donanım Türleri')}</summary>${rows.join('')}${inp('qemu_args',t('Ek QEMU Argümanları'),cfg.qemu_args||'')}</details>`;
 }
-function appSettings(){const st=S.app_settings||{};
- form('Genel Ayarlar',
-  `<label>Dil / Language<select name="lang"><option value="tr" ${LANG==='tr'?'selected':''}>Türkçe</option><option value="en" ${LANG==='en'?'selected':''}>English</option></select></label>`+
-  `<label>ZeroVM Klasörü<div style="display:flex;gap:8px;margin-top:4px"><input id="app-home" name="home_dir" value="${esc(st.home_dir||'')}" style="flex:1;margin:0"><button type="button" onclick="pickHome('app-home')">${ic('folder')}Klasör Seç...</button></div></label>`+
-  trio(inp('default_ram','Varsayılan RAM (GB)',st.default_ram||''),inp('default_cpu','Varsayılan CPU',st.default_cpu||''),inp('default_port','Başlangıç Web Portu',st.default_port||8006))+
-  `<div class="bar" style="margin:12px 0 0"><button type="button" class="ghost" onclick="$('dlg').close();act('setup')">${ic('box')}Bağımlılıkları Kontrol Et / Kur</button></div>`,
-  async x=>{const prev=LANG;if(await act('save_app_settings',x)&&x.lang!==prev)location.reload()});
+function bootModeField(val=''){return `<label>${t('Önyükleme (BIOS / UEFI)')}<select name="boot_mode"><option value="" ${!val?'selected':''}>${t('Otomatik')}</option><option value="uefi" ${val==='uefi'?'selected':''}>UEFI</option><option value="legacy" ${val==='legacy'||val==='windows_legacy'?'selected':''}>BIOS (Legacy)</option></select></label>`}
+function confirmUninstall(){
+ form('Tamamen kaldır',
+  `<p style="color:var(--bad);margin:8px 0 12px">${t('ZeroVM klasöründeki her şey ve tüm kullanıcı hesapları silinecek: sistemler, diskler, anlık görüntüler, paylaşılan dosyalar, yedekler, logolar ve hesaplar.')}</p>`+
+  `<label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--text)"><input type="checkbox" name="remove_deps" value="1" style="width:auto;height:auto;margin:0"><span>${t('İndirilen bağımlılıkları (Docker / WSL2 / QEMU) da kaldır')}</span></label>`,
+  x=>act('uninstall',{remove_deps:!!x.remove_deps}),'Tamamen kaldır');
 }
-function settings(){const v=S.vms.find(x=>x.id===sel),c=v.cfg;form('Ayarlar',inp('label','Ad',v.name)+inp('notes','Not',c.notes||'')+trio(inp('ram_gb','RAM (GB)',c.ram_gb),inp('cpu_cores','CPU',c.cpu_cores),inp('disk_gb','Disk (GB)',c.disk_gb))+trio(inp('web_port','Web portu',c.web_port),inp('rdp_port','RDP portu',c.rdp_port),inp('vnc_port','VNC portu',c.vnc_port))+inp('extra_ports','Yönlendirme (2222:22)',c.extra_ports||'')+`<label>Paylaşım<select name="shared"><option value="1">Açık</option><option value="" ${c.shared===false?'selected':''}>Kapalı</option></select></label>`+qemuHwFields(c),x=>act('settings',{...x,shared:!!x.shared}))}
-function startVM(action){const v=S.vms.find(x=>x.id===sel);if(!v||v.family==='ios'||v.state==='running'){act(action);return}
+function appSettings(){const st=S.app_settings||{};
+ const sec=(i,tr,en,body)=>`<section class="set"><h4>${ic(i)}${LANG==='en'?en:tr}</h4>${body}</section>`;
+ form('Genel Ayarlar',
+  sec('sliders','Genel','General',`<label>Dil / Language<select name="lang"><option value="tr" ${LANG==='tr'?'selected':''}>Türkçe</option><option value="en" ${LANG==='en'?'selected':''}>English</option></select></label>`+
+  (st.engine?`<label>${t('Sanallaştırma Motoru')}<select name="engine">${[['docker','Docker (tüm sistemler)'],['qemu','QEMU (Docker gerekmez)'],['both','İkisi birden']].map(([k,l])=>`<option value="${k}" ${st.engine===k?'selected':''}>${t(l)}</option>`).join('')}</select></label>`:''))+
+  sec('folder','Depolama','Storage',`<label>ZeroVM Klasörü<div style="display:flex;gap:8px;margin-top:4px"><input id="app-home" name="home_dir" value="${esc(st.home_dir||'')}" style="flex:1;min-width:0;margin:0"><button type="button" onclick="pickHome('app-home')">${ic('folder')}Klasör Seç...</button></div></label>`)+
+  sec('box','Yeni sistem varsayılanları','New system defaults',trio(inp('default_ram','Varsayılan RAM (GB)',st.default_ram||''),inp('default_cpu','Varsayılan CPU',st.default_cpu||''),inp('default_port','Başlangıç Web Portu',st.default_port||8006)))+
+  sec('save','Bakım','Maintenance',`<button type="button" onclick="$('dlg').close();act('setup')">${ic('box')}Bağımlılıkları Kontrol Et / Kur</button>`),
+  async x=>{const prev=LANG;if(await act('save_app_settings',x)){if(x.engine&&x.engine!==st.engine&&await act('set_engine',{engine:x.engine})){const u=st.unused_deps?.[x.engine];if(u&&confirm((LANG==='en'?`Remove unused ${u} dependencies?`:`Artık gerekmeyen ${u} bağımlılıkları da kaldırılsın mı?`)))await act('cleanup_unused_deps',{engine:x.engine});await act('setup')}if(x.lang!==prev)location.reload()}});
+}
+function settings(){const v=S.vms.find(x=>x.id===sel),c=v.cfg,isQemu=v.is_qemu;form('Ayarlar',inp('label','Ad',v.name)+inp('notes','Not',c.notes||'')+trio(inp('ram_gb','RAM (GB)',c.ram_gb),inp('cpu_cores','CPU',c.cpu_cores),inp('disk_gb','Disk (GB)',c.disk_gb))+trio(inp('web_port','Web portu',c.web_port),inp('rdp_port','RDP portu',c.rdp_port),inp('vnc_port','VNC portu',c.vnc_port))+inp('extra_ports','Yönlendirme (2222:22)',c.extra_ports||'')+`<label>Paylaşım<select name="shared"><option value="1">Açık</option><option value="" ${c.shared===false?'selected':''}>Kapalı</option></select></label>`+`<label>${t('3D hızlandırma')}<select name="gpu3d" ${v.gpu3d?.ok?'':'disabled'}><option value="">${t('Kapalı')}</option><option value="1" ${v.gpu3d?.ok&&c.gpu3d?'selected':''}>${t('Açık')}</option></select></label>`+`<label>GPU Passthrough<select name="gpu_pci"><option value="">${t('Kapalı')}</option>${(S.gpus||[]).map(g=>`<option value="${esc(g.addr)}" ${c.gpu_pci===g.addr?'selected':''}>${esc(g.label)}</option>`).join('')}</select></label>`+(v.gpu?.ok&&(S.gpus||[]).length?'':`<div style="font-size:12px;opacity:.7;margin:6px 0 0;line-height:1.5">${esc(v.gpu?.reason||t('Ekran kartı bulunamadı'))}</div>`)+(v.gpu3d?.ok?'':`<div style="font-size:12px;opacity:.7;margin:6px 0 0;line-height:1.5">${esc(v.gpu3d?.reason||'')}</div>`)+(isQemu?bootModeField(c.boot_mode||''):'')+qemuHwFields(c,isQemu),x=>act('settings',{...x,shared:!!x.shared,...('gpu3d' in x?{gpu3d:!!x.gpu3d}:{})}))}
+function startVM(action){const v=S.vms.find(x=>x.id===sel);
+ if(v?.localOnly&&['running','paused'].includes(v.state)){
+  alert(LANG==='en'?'This VM is local only. Use the host browser or start it with LAN access.':'Bu makine yalnızca yerel erişime açık. Sunucunun tarayıcısını kullanın veya makineyi LAN erişimiyle başlatın.');return
+ }
+ if(action==='web'&&v?.screen&&['running','paused'].includes(v.state)){
+  window.open('/viewer?id='+encodeURIComponent(v.id),'_blank','noopener');return
+ }
+ if(!v||v.family==='ios'||v.state==='running'){act(action);return}
  form('Ağ Erişimi',`<label>Ağ Erişimi<select name="net_mode"><option value="localhost" ${!v.cfg?.lan_access?'selected':''}>${t('Yalnızca Localhost (127.0.0.1)')}</option><option value="lan" ${v.cfg?.lan_access?'selected':''}>${t('Yerel Ağda Aç (LAN - Aynı modeme bağlı herkes erişebilir)')}</option></select></label>`,
  x=>act(action,{lan_access:x.net_mode==='lan'}),'Başlat')}
-function newVM(){const F={macos:'macOS',windows:'Windows',linux:'Linux',bsd:'BSD',android:'Android',ios:'iOS'};
+function newVM(){const F={macos:'macOS',windows:'Windows',linux:'Linux',bsd:'BSD',android:'Android',ios:'iOS',other:t('Diğer / Retro')};
  const st=S.app_settings||{};
  const AR={x8632:'i386',x8664:'x86_64',arm32:'arm32',arm64:'arm64'};
  const fams=Object.entries(F).filter(([k])=>S.catalog.some(i=>i.family===k));
- const opts=(k,a)=>S.catalog.filter(i=>i.family===k&&(i.arch||'x86_64')===a).map(i=>`<option value="${i.key}">${esc(i.name)}</option>`).join('');
- form('Yeni sistem',duo(`<label>Platform<select name="family">${fams.map(([k,t])=>`<option value="${k}">${t}</option>`).join('')}<option value="custom">Özel ISO</option></select></label>`,duo(`<label>İşlemci<select name="cpu"><option value="x86">x86</option><option value="arm" ${S.host?.arch==='arm64'?'selected':''}>ARM</option></select></label>`,`<label>Bit<select name="bits"><option value="64">64-bit</option><option value="32">32-bit</option></select></label>`))+`
+ const grp=(k,a)=>S.menu.filter(g=>g.family===k&&(a==='all'?[AR[cpu.value+'64'],AR[cpu.value+'32']].includes(g.arch):g.arch===a));
+ const opts=(k,a)=>{const list=grp(k,a),seen=new Set(list.filter(g=>g.arch===AR[cpu.value+'64']).map(g=>g.name));return list.map(g=>{const dup=a==='all'&&g.arch!==AR[cpu.value+'64']&&seen.has(g.name);return `<option value="${esc(g.arch+'|'+g.name)}">${esc(dup?g.name+' (32-bit)':g.name)}</option>`}).join('')};
+ form('Yeni sistem',duo(`<label>Platform<select name="family">${fams.map(([k,t])=>`<option value="${k}">${t}</option>`).join('')}<option value="custom">Özel ISO</option></select></label>`,duo(`<label>İşlemci<select name="cpu"><option value="x86">x86</option><option value="arm" ${S.host?.arch==='arm64'?'selected':''}>ARM</option></select></label>`,`<label>Bit<select name="bits"><option value="all" selected>${t('Tümü')}</option><option value="64">64-bit</option><option value="32">32-bit</option></select></label>`))+`
  <div id="nv-arch-warn" hidden style="margin:6px 0 8px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.4);color:#f59e0b;font-size:12px"></div>
- <div id="nv-std"><label>Sürüm<div class="pick"><span id="nv-ic"></span><select name="os"></select></div></label></div>
+ <div id="nv-std"><label>Sürüm<div class="pick"><span id="nv-ic"></span><select name="os"></select></div></label><label id="nv-var" hidden>${t('Alt sürüm')}<select name="variant"></select></label></div>
+ <label id="nv-eng" hidden>${t('Sanallaştırma Motoru')}<select name="vm_engine"><option value="qemu">QEMU</option><option value="docker">Docker</option></select></label>
+ <div id="nv-boot">${bootModeField('')}</div>
  <div id="nv-custom" hidden>${inp('name','Sistem adı')+inp('url','ISO bağlantısı (URL)')}</div>`+
  `<label>Kurulum Dizini (isteğe bağlı)<div style="display:flex;gap:8px;margin-top:4px"><input id="nv-dir" name="storage_dir" placeholder="Varsayılan" style="flex:1;margin:0"><button type="button" onclick="pickHome('nv-dir',false)">${ic('folder')}Klasör Seç...</button></div></label>`+
- trio(inp('ram_gb','RAM (GB)',st.default_ram||Math.max(2,Math.min(8,S.host.ram>>1))),inp('cpu_cores','CPU',st.default_cpu||Math.max(1,Math.min(4,S.host.cpu>>1))),inp('disk_gb','Disk (GB)',64))+qemuHwFields({}),
- x=>act('create',{...x,arch:AR[x.cpu+x.bits],os:x.family==='custom'?'custom':x.os}),'Oluştur');
+ trio(inp('ram_gb','RAM (GB)',st.default_ram||Math.max(2,Math.min(8,S.host.ram>>1))),inp('cpu_cores','CPU',st.default_cpu||Math.max(1,Math.min(4,S.host.cpu>>1))),inp('disk_gb','Disk (GB)',64))+qemuHwFields({},true),
+ x=>{const [key,variant]=(x.variant||'|').split('|');const item=S.catalog.find(c=>c.key===key);return act('create',{...x,arch:x.family==='custom'?(x.bits==='all'?AR[x.cpu+'64']:AR[x.cpu+x.bits]):(item?.arch||AR[x.cpu+'64']),os:x.family==='custom'?'custom':key,variant:x.family==='custom'?'':variant})},'Oluştur');
  const d=$('dlg'),fam=d.querySelector('[name=family]'),cpu=d.querySelector('[name=cpu]'),bits=d.querySelector('[name=bits]'),os=d.querySelector('[name=os]'),disk=d.querySelector('[name=disk_gb]');
  const ram=d.querySelector('[name=ram_gb]'),cores=d.querySelector('[name=cpu_cores]'),ram0=ram.value,cores0=cores.value;
  const limit=i=>{ram.value=i&&i.max_ram?Math.min(ram0,i.max_ram):ram0;cores.value=i&&i.max_cpu?Math.min(cores0,i.max_cpu):cores0};
- const sync=()=>{const i=S.catalog.find(c=>c.key===os.value);if(i){limit(i);disk.value=i.disk;$('nv-ic').innerHTML=osi(i.id,i.name,i.family);for(const k of ['disk_type','vga','boot_mode']){const el=d.querySelector(`[name=${k}]`);if(el)el.value=i[k]||''}}};
- const arch=()=>AR[cpu.value+bits.value];
+ const picked=()=>(d.querySelector('[name=variant]').value||'|').split('|');
+ const sync=()=>{const [ga,...gn]=os.value.split('|');const gname=gn.join('|');const list=grp(fam.value,arch()).find(g=>g.arch===ga&&g.name===gname)?.entries||[];d.querySelector('[name=variant]').innerHTML=list.map(e=>`<option value="${esc(e.key+'|'+e.variant)}">${esc(e.label)}</option>`).join('');$('nv-var').hidden=list.length<2;pick()};
+ const pick=()=>{const i=S.catalog.find(c=>c.key===picked()[0]);let h=$('nv-hint');if(!h){h=document.createElement('p');h.className='hint';h.id='nv-hint';$('nv-std').append(h)}h.textContent=i?.hint||'';if(i){limit(i);disk.value=i.disk;$('nv-ic').innerHTML=osi(i.id,i.name,i.family);engine();for(const k of ['disk_type','vga','boot_mode']){const el=d.querySelector(`[name=${k}]`);if(el)el.value=i[k]||''}}};
+ const arch=()=>bits.value==='all'?'all':AR[cpu.value+bits.value];
+ const eng=d.querySelector('[name=vm_engine]');
+ const syncBoot=()=>{const bm=$('nv-boot');if(bm)bm.hidden=!(eng.value==='qemu'||(st.engine==='qemu'));};
+ const engine=()=>{const [key,variant]=picked(),i=S.catalog.find(c=>c.key===key),ok=fam.value==='custom'||!!i?.qemu||!!variant;$('nv-eng').hidden=st.engine!=='both';eng.options[0].disabled=!ok;eng.value=ok?'qemu':'docker';syncBoot()};
+ eng.onchange=syncBoot;
  const refreshList=()=>{const c=fam.value==='custom';$('nv-std').hidden=c;$('nv-custom').hidden=!c;
   const has=a=>c||S.catalog.some(i=>i.family===fam.value&&(i.arch||'x86_64')===a);
   [...cpu.options].forEach(o=>o.disabled=!has(AR[o.value+'32'])&&!has(AR[o.value+'64']));
   if(cpu.selectedOptions[0]?.disabled)cpu.value=[...cpu.options].find(o=>!o.disabled)?.value||'x86';
-  [...bits.options].forEach(o=>o.disabled=!has(AR[cpu.value+o.value]));
+  [...bits.options].forEach(o=>{if(o.value==='all'){o.disabled=c||!has(AR[cpu.value+'32'])||!has(AR[cpu.value+'64'])}else{o.disabled=!has(AR[cpu.value+o.value])}});
   if(bits.selectedOptions[0]?.disabled)bits.value=[...bits.options].find(o=>!o.disabled)?.value||'64';
-  const aw=$('nv-arch-warn'),ha=S.host?.arch||'x86_64',cross=arch()!==ha&&!(arch()==='i386'&&ha==='x86_64');aw.hidden=!cross;if(cross)aw.textContent='⚠️ '+t('Çapraz mimari emülasyonu: Seçilen mimari ana sistemden farklı olduğu için KVM olmadan (TCG) YAVAŞ çalışacaktır.');
-  if(c){limit({max_ram:{i386:4,arm32:2}[arch()]});for(const k of ['disk_type','vga','boot_mode']){const el=d.querySelector(`[name=${k}]`);if(el)el.value=''}return}
+  const effArch=arch()==='all'?AR[cpu.value+'64']:arch();
+  const aw=$('nv-arch-warn'),ha=S.host?.arch||'x86_64',cross=effArch!==ha&&!(effArch==='i386'&&ha==='x86_64');aw.hidden=!cross;if(cross)aw.textContent='⚠️ '+t('Çapraz mimari emülasyonu: Seçilen mimari ana sistemden farklı olduğu için KVM olmadan (TCG) YAVAŞ çalışacaktır.');
+  if(c){engine();limit({max_ram:{i386:4,arm32:2}[effArch]});for(const k of ['disk_type','vga','boot_mode']){const el=d.querySelector(`[name=${k}]`);if(el)el.value=''}return}
   os.innerHTML=opts(fam.value,arch());sync()};
- fam.onchange=refreshList;cpu.onchange=refreshList;bits.onchange=refreshList;os.onchange=sync;refreshList()}
-let _pt=null;async function poll(){try{S=await api('/api/state');draw()}catch(e){}clearTimeout(_pt);_pt=setTimeout(poll,S.busy?700:3000)}poll();
-</script>
-<script>
-/* imleç ışığı + sistem değişince giriş animasyonu */
-(()=>{const view=document.getElementById('view');let last='',timer;
-document.addEventListener('pointermove',e=>{const p=e.target.closest&&e.target.closest('.panel');if(!p)return;const r=p.getBoundingClientRect();p.style.setProperty('--x',e.clientX-r.left+'px');p.style.setProperty('--y',e.clientY-r.top+'px')});
-new MutationObserver(()=>{const name=view.querySelector('h2')?.textContent||'';if(name===last)return;last=name;view.classList.add('enter');clearTimeout(timer);timer=setTimeout(()=>view.classList.remove('enter'),900)}).observe(view,{childList:true})})();
-</script>
-<script>
-/* sistem rengi, disk çubuğu, tıklama halkası */
-(()=>{const view=document.getElementById('view');
-const deco=()=>{const head=view.querySelector('.head'),os=head&&head.querySelector('.osi');
-if(os)head.style.setProperty('--os',getComputedStyle(os).getPropertyValue('--c'));
-view.querySelectorAll('.kv dt').forEach(dt=>{const dd=dt.nextElementSibling;if(dt.textContent!=='Disk'||!dd||dd.querySelector('.meter'))return;
-const n=dd.textContent.match(/[0-9]+([.,][0-9]+)?/g);if(!n||n.length<2)return;
-const pct=Math.min(100,parseFloat(n[0].replace(',','.'))/parseFloat(n[1])*100||0);
-const m=document.createElement('div'),i=document.createElement('i');m.className='meter';i.style.width=pct+'%';if(!view.classList.contains('enter'))i.style.animation='none';m.append(i);dd.append(m)})};
-new MutationObserver(deco).observe(view,{childList:true});deco();
-document.addEventListener('click',e=>{if(!e.clientX||!e.target.closest('button,.vm'))return;const r=document.createElement('span');r.className='ripple';r.style.left=e.clientX+'px';r.style.top=e.clientY+'px';(e.target.closest('dialog')||document.body).append(r);setTimeout(()=>r.remove(),600)},true)})();
+ fam.onchange=refreshList;cpu.onchange=refreshList;bits.onchange=refreshList;os.onchange=sync;d.querySelector('[name=variant]').onchange=pick;refreshList()}
+poll();
 </script>
 <script>
 /* tema + yerleşim; port her açılışta değiştiği için seçimler çerezde saklanır */
 (()=>{const en='__LANG__'==='en',T=(a,b)=>en?b:a,root=document.documentElement,view=document.getElementById('view');
-let P={theme:'',side:'left',dock:'top',log:'bottom',cols:'auto',order:[]};
+const defaults=()=>({theme:'',scene:'os',motion:'full',side:'left',dock:'top',log:'bottom',cols:'auto',order:[]});
+let P=defaults();
 try{const c=document.cookie.match(/(?:^|; )zvui=([^;]*)/);if(c)Object.assign(P,JSON.parse(decodeURIComponent(c[1])))}catch(e){}
 const panels=()=>[...view.querySelectorAll('.cols .panel')],name=p=>p.querySelector('h3')?.textContent||'';
-const order=()=>panels().forEach(p=>{const i=P.order.indexOf(name(p));p.style.order=i<0?99:i});
-const apply=()=>{P.theme?root.dataset.theme=P.theme:delete root.dataset.theme;for(const k of ['side','dock','log','cols'])root.dataset[k]=P[k];order();
-document.cookie='zvui='+encodeURIComponent(JSON.stringify(P))+';max-age=31536000;path=/;SameSite=Strict'};
-const themes=[['',T('Otomatik','Auto'),'#5eead4'],['oled',T('Siyah','Black'),'#777'],['synth','Synthwave','#ff6ad5'],['forest',T('Orman','Forest'),'#86efac'],['sunset',T('Gün batımı','Sunset'),'#fdba74'],['light',T('Açık','Light'),'#4f46e5']];
+const order=()=>{
+ view.querySelector('.cols')?.classList.toggle('reordered',P.order.length>0);
+ panels().forEach(p=>{const i=P.order.indexOf(name(p));p.style.order=i<0?99:i})
+};
+const apply=()=>{P.theme?root.dataset.theme=P.theme:delete root.dataset.theme;for(const k of ['scene','motion','side','dock','log','cols'])root.dataset[k]=P[k];order();
+const vm=S.vms.find(v=>v.id===sel);
+if(vm)view.querySelector('vm-scene')?.show(vm);
+document.cookie='zvui='+encodeURIComponent(JSON.stringify({...P,lang:LANG}))+';max-age=31536000;path=/;SameSite=Strict'};
+const themes=[['',T('Otomatik','Auto'),'#3977ef'],['oled',T('Siyah','Black'),'#777'],['synth','Synthwave','#ff6ad5'],['forest',T('Orman','Forest'),'#86efac'],['sunset',T('Gün batımı','Sunset'),'#fdba74'],['light',T('Açık','Light'),'#4f46e5']];
 const groups=[['theme',T('Tema','Theme'),themes],['side',T('Kenar çubuğu','Sidebar'),[['left',T('Solda','Left')],['right',T('Sağda','Right')]]],['dock',T('Düğme çubuğu','Action bar'),[['top',T('Üstte','Top')],['bottom',T('Altta','Bottom')]]],['log',T('Günlük','Log'),[['bottom',T('Altta','Bottom')],['right',T('Sağda','Right')],['off',T('Gizli','Hidden')]]],['cols',T('Panel sütunu','Panel columns'),[['auto',T('Otomatik','Auto')],['1','1'],['3','3']]]];
+groups.splice(1,0,
+ ['scene',T('Sahne','Scene'),[['os',T('İşletim sistemi','Operating system')],['landscape',T('Manzara','Landscape')]]],
+ ['motion',T('Hareket','Motion'),[['full',T('Gösterişli','Vivid')],['balanced',T('Dengeli','Balanced')],['off',T('Kapalı','Off')]]]);
 const d=document.createElement('dialog');document.body.append(d);
 const el=(tag,text,parent,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;parent.append(e);return e};
 const render=()=>{d.textContent='';el('h3',T('Görünüm','Appearance'),d);const f=el('form','',d);f.method='dialog';
-for(const [k,label,opts] of groups){el('label',label,f);const row=el('div','',f,'sw');for(const [v,text,color] of opts){const b=el('button',text,row);b.type='button';b.setAttribute('aria-pressed',P[k]===v);if(color)el('i','',b).style.background=color;b.onclick=()=>{P[k]=v;apply();render()}}}
+for(const [k,label,opts] of groups){
+ el('label',label,f);const row=el('div','',f,'sw');
+ row.setAttribute('role','group');row.setAttribute('aria-label',label);
+ for(const [v,text,color] of opts){
+  const b=el('button',text,row);b.type='button';b.setAttribute('aria-pressed',P[k]===v);
+  if(color)el('i','',b).style.background=color;
+  b.onclick=()=>{P[k]=v;apply();for(const item of row.children)item.setAttribute('aria-pressed',item===b)}
+ }
+}
 const names=panels().map(name).sort((a,b)=>(P.order.indexOf(a)+1||99)-(P.order.indexOf(b)+1||99));
 if(names.length)el('label',T('Panel sırası','Panel order'),f);
 names.forEach((n,i)=>{const row=el('div','',f,'ord');el('span',n,row);for(const [sym,step] of [['↑',-1],['↓',1]]){const b=el('button',sym,row);b.type='button';b.disabled=!names[i+step];b.onclick=()=>{[names[i],names[i+step]]=[names[i+step],names[i]];P.order=names;apply();render()}}});
-const bar=el('div','',f,'bar');const reset=el('button',T('Sıfırla','Reset'),bar);reset.type='button';reset.onclick=()=>{P={theme:'',side:'left',dock:'top',log:'bottom',cols:'auto',order:[]};apply();render()};el('button',T('Tamam','Done'),bar,'primary')};
-const c=el('button','🎨',document.querySelector('.brand'),'ico');c.id='custom';c.title=c.ariaLabel=T('Görünüm','Appearance');c.onclick=()=>{document.body.classList.remove('open');render();d.showModal()};
-const m=el('button','☰',document.body,'ico');m.id='menu';m.ariaLabel=T('Menü','Menu');
+const bar=el('div','',f,'bar');const reset=el('button',T('Sıfırla','Reset'),bar);reset.type='button';reset.onclick=()=>{P=defaults();apply();render();d.querySelector('button').focus()};el('button',T('Tamam','Done'),bar,'primary')};
+const c=el('button','',document.querySelector('.rail'),'ico');c.innerHTML=ic('theme');c.id='custom';c.title=c.ariaLabel=T('Görünüm','Appearance');c.onclick=()=>{document.body.classList.remove('open');render();d.showModal()};
+const m=el('button','☰',document.body,'ico');m.id='menu';m.dataset.free='';m.ariaLabel=T('Menü','Menu');
 document.addEventListener('click',e=>{if(e.target===m)document.body.classList.toggle('open');else if(e.target.closest('.vm')||!e.target.closest('aside,dialog'))document.body.classList.remove('open')},true);
 new MutationObserver(order).observe(view,{childList:true});apply()})();
 </script>
@@ -988,7 +1460,16 @@ d.addEventListener('close',()=>clearTimeout(timer));
 const old=document.getElementById('res-btn');if(old){old.onclick=open}
 /* kısayollar: / ara, N yeni sistem, K kaynaklar */
 document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||document.querySelector('dialog[open]')||document.body.classList.contains('onboard')||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;
-const k=e.key.toLowerCase();if(k==='/'){e.preventDefault();document.getElementById('q').focus()}else if(k==='n'){e.preventDefault();newVM()}else if(k==='k'){e.preventDefault();open()}})})();
+if(!S.host||document.body.classList.contains('bye'))return;
+const k=e.key.toLowerCase();
+if(k==='/'){
+ e.preventDefault();
+ if(matchMedia('(max-width:760px)').matches)document.body.classList.add('open');
+ $('q').focus()
+}else if(k==='n'&&!S.busy){e.preventDefault();newVM()}
+else if(k==='k'&&!document.body.classList.contains('user')){e.preventDefault();open()}
+else if(k==='escape')document.body.classList.remove('open')
+})})();
 </script>
 
 
@@ -1111,7 +1592,12 @@ def auto_backup_loop():
     tried = {}
     while True:
         time.sleep(300)
-        for user in list_users():
+        try:
+            users = list_users()
+        except RuntimeError as e:
+            print(f"[!] {e}")
+            continue
+        for user in users:
             try:
                 if job_blocked(user) or not get_auto_backup(user)["hours"]:
                     continue
@@ -1131,6 +1617,44 @@ def find_vm(vm_id):
     raise ValueError(tr('Sistem bulunamadı.'))
 
 
+def screen_capable(vm):
+    return not (is_ios_vm(vm) or is_arm32(vm)) and (
+        is_host_qemu_vm(vm) or native_vm_state(vm) == "running" or is_wsl_qemu_vm(vm))
+
+
+def screen_vm(vm_id, user, remote=False):
+    if not vm_id or not user or owner_of(vm_id) != user:
+        raise ValueError(tr('Yetkisiz. Programın açtığı adresi kullanın.'))
+    vm = find_vm(vm_id)
+    if remote and not vm["config"].get("lan_access"):
+        raise ValueError("LAN access is disabled" if get_lang() == "en" else "LAN erişimi kapalı")
+    if not screen_capable(vm) or vm_state(docker_cmd(), vm) not in ("running", "paused"):
+        raise ValueError(tr('[!] Sistem çalışmıyor. Önce başlatın.'))
+    return vm
+
+
+@functools.lru_cache(maxsize=512)
+def _valid_icon(path, modified, size):
+    if size == 0:
+        return False
+    if not path.lower().endswith(".svg"):
+        return True
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        # Old downloads used Tux, CasaOS or Ubuntu for unrelated products.
+        key = os.path.splitext(os.path.basename(path))[0].lower()
+        legacy = {"5c3b1603cef13032": ("antix", "bodhi", "clonezilla", "crux", "gparted", "lfs",
+                                      "q4os", "sourcemage", "sysrescue", "tinycore"),
+                  "a0930c2dc07ae178": ("zima",),
+                  "05908333dce000b0": ("ubuntu_budgie", "ubuntu_cinnamon", "ubuntu_studio")}
+        if key in legacy.get(hashlib.sha256(data).hexdigest()[:16], ()):
+            return False
+        return ET.fromstring(data).tag.split("}")[-1] == "svg"
+    except (OSError, ET.ParseError, LookupError, ValueError):
+        return False
+
+
 def list_icons():
     """{anahtar: değişiklik zamanı} ; dosya adı (uzantısız) anahtardır: windows, macos, ubuntu, debian..."""
     found = {}
@@ -1140,7 +1664,9 @@ def list_icons():
             path = os.path.join(core.ICON_ROOT, n)
             if ext.lower() in ICON_EXTS and re.fullmatch(r"[a-z0-9_-]+", stem.lower()) \
                     and os.path.isfile(path) and not os.path.islink(path):
-                found.setdefault(stem.lower(), int(os.path.getmtime(path)))
+                stat = os.stat(path)
+                if _valid_icon(path, stat.st_mtime_ns, stat.st_size):
+                    found.setdefault(stem.lower(), int(stat.st_mtime))
     except OSError:
         pass
     return found
@@ -1153,7 +1679,9 @@ def find_icon(key):
         stem, ext = os.path.splitext(n)
         path = os.path.join(core.ICON_ROOT, n)
         if stem.lower() == key and ext.lower() in ICON_EXTS and os.path.isfile(path) and not os.path.islink(path):
-            return path
+            stat = os.stat(path)
+            if _valid_icon(path, stat.st_mtime_ns, stat.st_size):
+                return path
     return None
 
 
@@ -1178,12 +1706,37 @@ ICON_SOURCES = {
     "gentoo": [_SI + "gentoo"], "nixos": [_SI + "nixos"], "kali": [_SI + "kalilinux"], "tails": [_SI + "tails"],
     "suse": [_SI + "opensuse"], "mx": [_SI + "mxlinux"], "alma": [_SI + "almalinux"], "rocky": [_SI + "rockylinux"],
     "centos": [_SI + "centos"], "slack": [_SI + "slackware"], "alpine": [_SI + "alpinelinux"],
-    "zima": [_SI + "zimaos", _SI + "casaos"], "freebsd": [_SI + "freebsd"], "openbsd": [_SI + "openbsd"],
-    "netbsd": [_SI + "netbsd"],
+    "zima": [_SI + "zimaos"],
+    "freebsd": [_SI + "freebsd"], "openbsd": [_SI + "openbsd"],
+    "netbsd": [_SI + "netbsd"], "endeavouros": [_SI + "endeavouros"], "popos": [_SI + "popos"],
+    "void": [_SI + "voidlinux"], "solus": [_SI + "solus"], "parrot": [_SI + "parrotsecurity"],
+    "reactos": [_SI + "reactos"], "opnsense": [_SI + "opnsense"],
 }
 
 
-ICON_FILL = {"windows": "0078d4"}   # rengi olmayan (tek renkli) logolara verilir
+
+_FL = "https://cdn.jsdelivr.net/npm/font-logos@1.4.0/vectors/"
+ICON_SOURCES.update({
+    "lubuntu": [_SI + "lubuntu"], "ubuntu_mate": [_SI + "ubuntumate"], "ubuntu_budgie": [_FL + "ubuntu-budgie.svg"],
+    "ubuntu_studio": [_FL + "ubuntu-studio.svg"], "ubuntu_cinnamon": [_FL + "ubuntu-cinnamon.svg"], "lmde": [_SI + "linuxmint"],
+    "garuda": [_SI + "garudalinux"], "devuan": [_SI + "devuan", _FL + "devuan.svg"], "void_i686": [_SI + "voidlinux"],
+    "puppy": [_FL + "puppy.svg"], "mageia": [_FL + "mageia.svg"],
+    "haiku": ["https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/svg/haiku.svg"],
+    **{k: [_FL + k + ".svg"] for k in ("tinycore", "bodhi", "q4os", "gparted", "clonezilla", "antix",
+                                                     "sysrescue", "crux", "sourcemage", "lfs")},
+})
+
+_WP = "https://en.wikipedia.org/wiki/Special:FilePath/"
+ICON_SOURCES.update({
+    "windows11": [_DEV + "windows11/windows11-original.svg", _SI + "windows11"],
+    "windows10": [_DEV + "windows8/windows8-original.svg"],
+    "windows7": [_WP + "Windows_logo_-_2006.svg"],
+    "windowsxp": ["https://commons.wikimedia.org/wiki/Special:FilePath/Unofficial_Windows_logo_variant_-_2002%E2%80%932012_(Multicolored).svg", "https://commons.wikimedia.org/wiki/Special:FilePath/Unofficial_fan_made_Windows_XP_logo_variant.svg", "https://commons.wikimedia.org/wiki/Special:FilePath/Own_windows_logo_xp.svg"],
+    "windows9x": [_WP + "Windows_Logo_(1992-2001).svg"],
+    "openindiana": [_FL + "illumos.svg"],
+})
+
+ICON_FILL = {"windows": "0078d4", "windows11": "0078d4", "windows10": "0078d4"}   # rengi olmayan (tek renkli) logolara verilir
 
 
 ICON_NEUTRAL = "9aa3b0"             # koyu renkler koyu temada görünmez; bunun yerine açık gri
@@ -1192,6 +1745,11 @@ ICON_NEUTRAL = "9aa3b0"             # koyu renkler koyu temada görünmez; bunun
 def _prepare_svg(data, key):
     if b"<svg" not in data[:2000]:
         raise ValueError("SVG değil")
+    try:
+        if ET.fromstring(data).tag.split("}")[-1] != "svg":
+            raise ValueError("SVG değil")
+    except (ET.ParseError, LookupError) as exc:
+        raise ValueError("SVG değil") from exc
     if b"fill=" not in data:  # renksiz logo: siyah çizilirdi
         fill = ICON_FILL.get(key, ICON_NEUTRAL).encode()
         data = data.replace(b"<svg", b'<svg fill="#' + fill + b'"', 1)
@@ -1208,7 +1766,7 @@ def fetch_icons():
     have, ok, missing = list_icons(), 0, []
     print(tr('[*] Logolar indiriliyor...'))
     for key, urls in ICON_SOURCES.items():
-        if key in have:
+        if key in have or os.path.lexists(os.path.join(core.ICON_ROOT, key + ".svg")):
             continue
         for url in urls:
             try:
@@ -1235,9 +1793,78 @@ def delete_icons():
 
 
 _WELCOME_CACHE = {}
+_SETUP = {}
+
+
+def welcome_data(first_run=False):
+    """Kontrolleri arka planda yapar; sayfa beklemeden açılır, sonuçlar geldikçe dolar."""
+    box = _WELCOME_CACHE.get("data")
+    if box is None:
+        box = _WELCOME_CACHE["data"] = {"specs": None, "deps": None, "recs": []}
+
+        def check_deps():
+            try:
+                box["deps"] = get_dependency_status()
+            except Exception as e:
+                box["deps"] = []
+                LOG.append(("", f"[!] {e}\n"))
+                return
+            if first_run and not BUSY:
+                missing = ", ".join(d["name"] for d in box["deps"] if not d["ok"] and d["id"] != "kvm")
+                msg = (tr('[+] Kontrol tamamlandı. Eksik: {}. Devam etmek için kurulum düğmesine basın.').format(missing)
+                       if missing else tr('[+] Kontrol tamamlandı. Her şey hazır; devam etmek için Başla düğmesine basın.')) + "\n"
+                if not LOG or LOG[-1][1] != msg:
+                    LOG.append(("", msg))
+
+        def check_specs():
+            try:
+                specs = get_detailed_specs()
+                box["recs"] = get_vm_recommendations(specs)
+                box["specs"] = specs
+            except Exception as e:
+                LOG.append(("", f"[!] {e}\n"))
+
+        for func in (check_deps, check_specs):
+            threading.Thread(target=func, daemon=True).start()
+    return dict(box, need_reboot=_NEED_REBOOT, engine="" if is_android_host() else get_engine())
+
+
+def run_setup(func):
+    """Kurulum işi; süresince ekranda ilerleme çubuğu ve geçen süre görünür."""
+    def tracked():
+        _SETUP["start"] = time.time()
+        _SETUP["from"] = len(LOG)
+        try:
+            return func()
+        finally:
+            _SETUP.clear()
+            _WELCOME_CACHE.clear()
+    run_job(tracked, exclusive=True)
+
+
+def setup_progress(user):
+    progress = dict(core.progress_state(user))
+    start = _SETUP.get("start")
+    if progress.get("active") or not start:
+        return progress
+    lines = [l.strip() for _, text in LOG[_SETUP.get("from", 0):] for l in str(text).splitlines() if l.strip()]
+    label = next((l for l in reversed(lines) if l.startswith("[")), tr('Kurulum başlıyor...'))
+    seconds = int(time.time() - start)
+    return {"active": True, "indeterminate": True, "label": label[:110],
+            "elapsed": f"{seconds // 60}:{seconds % 60:02d}", "pct": 0, "done_mb": 0, "total_mb": 0}
+
+
+_UNINSTALLED = False
 
 
 def get_state(user):
+    with core.registry_snapshot():
+        return _get_state(user)
+
+
+def _get_state(user):
+    if _UNINSTALLED:
+        return {"uninstalled": True, "vms": [], "catalog": [], "backups": [], "busy": False, "log": ""}
     cpu, ram = get_host_specs()
     docker, vms = docker_cmd(), []
     with LOCK:
@@ -1245,30 +1872,26 @@ def get_state(user):
             shared = get_shared_dir(vm)
             vms.append({
                 "id": get_vm_id(vm), "name": vm["name"], "family": vm["family"], "arch": get_vm_arch(vm, vm["config"]), "size": vm["size_gb"],
-                "path": vm["path"], "cfg": vm["config"], "hw_summary": format_qemu_hw_summary(vm["config"], vm),
+                "floppies": floppy_images(vm) if vm.get("retro") == "dos" else None,
+                "gpu": dict(zip(("ok", "reason"), gpu_passthrough_status(vm, vm["config"], vm["config"].get("gpu_pci", "")))), "gpu3d": dict(zip(("ok", "reason"), gpu3d_status(vm, vm["config"]))), "is_qemu": bool(is_host_qemu_vm(vm) or vm.get("config", {}).get("vm_engine") == "qemu"),
+                "path": vm["path"], "cfg": vm["config"], "screen": screen_capable(vm),
+                "hw_summary": format_qemu_hw_summary(vm["config"], vm),
                 "snapshots": list_snapshots(vm), "help": shared_help(vm),
                 "files": sorted(n for n in os.listdir(shared) if os.path.isfile(os.path.join(shared, n))),
                 "state": vm_state(docker, vm)})
-        catalog = [{"key": k, "id": get_vm_id(i), "name": i["name"], "family": i["family"], "arch": get_vm_arch(i), "disk": i["default_disk"], "max_ram": hw_caps(i)[0], "max_cpu": hw_caps(i)[1],
+        offered = [(key, i) for key, i in ((key, instance_for(val, user)) for key, val in OS_CATALOG.items()) if engine_allows(i) and not is_vm_installed(i)]
+        menu = menu_tree(offered)
+        catalog = [{"qemu": qemu_can_run(i), "hint": tr(i.get("hint") or ""), "key": k, "id": get_vm_id(i), "name": i["name"], "family": i["family"], "arch": get_vm_arch(i), "disk": i["default_disk"], "max_ram": hw_caps(i)[0], "max_cpu": hw_caps(i)[1],
                     "disk_type": i.get("disk_type", ""), "vga": i.get("vga", ""), "boot_mode": i.get("boot_mode", "")}
-                   for k, i in ((key, instance_for(val, user)) for key, val in OS_CATALOG.items()) if not is_vm_installed(i)]
+                   for k, i in offered]
     backups = sorted(f for f in os.listdir(core.BACKUP_ROOT) if f.endswith(".tar")) if os.path.isdir(core.BACKUP_ROOT) else []
     backups = [f for f in backups if owner_of("backup:" + f) == user]
     icons = list_icons()
     first_run = not os.path.exists(core.ENV_READY_FLAG)
-    if not _WELCOME_CACHE:
-        sp = get_detailed_specs()
-        deps = get_dependency_status()
-        if os.name == "nt" and any(d["id"] == "wsl_ubuntu" and d["ok"] for d in deps):
-            sp["kvm"] = True
-        _WELCOME_CACHE["data"] = {
-            "specs": sp, "deps": deps, "recs": get_vm_recommendations(sp), "need_reboot": _NEED_REBOOT
-        }
-    else:
-        _WELCOME_CACHE["data"]["need_reboot"] = _NEED_REBOOT
-    welcome = _WELCOME_CACHE["data"]
-    app_settings = {"home_dir": core.HOME_DIR, "default_ram": max(2, min(8, ram // 2)),
-                    "default_cpu": max(1, min(4, cpu // 2)), "default_port": DEFAULT_PORT}
+    welcome = welcome_data(True) if first_run else None
+    app_settings = {"engine": "" if is_android_host() else get_engine(), "home_dir": core.HOME_DIR, "default_ram": max(2, min(8, ram // 2)),
+                    "default_cpu": max(1, min(4, cpu // 2)), "default_port": DEFAULT_PORT,
+                    "unused_deps": {"qemu": unused_engine_deps_label("qemu"), "docker": unused_engine_deps_label("docker")}}
     try:
         with open(core.SETTINGS_FILE, "r", encoding="utf-8") as f:
             saved_s = json.load(f)
@@ -1278,9 +1901,9 @@ def get_state(user):
     except (OSError, ValueError, AttributeError):
         pass
     qemu_hw = [{"key": k, "label": tr(lbl), "options": list(opts)} for k, lbl, opts in QEMU_HW_FIELDS]
-    return {"vms": vms, "catalog": catalog, "qemu_hw": qemu_hw, "backups": backups, "busy": user in BUSY or any(BUSY.values()),
+    return {"gpus": list_gpus(), "vms": vms, "catalog": catalog, "menu": menu, "qemu_hw": qemu_hw, "backups": backups, "downloads": list_downloads(user), "busy": user in BUSY or any(BUSY.values()),
             "first_run": first_run, "welcome": welcome, "app_settings": app_settings,
-            "progress": dict(core.progress_state(user)),
+            "progress": setup_progress(user),
             "icons": sorted(icons), "iconv": max(icons.values(), default=0),
             "host": {"cpu": cpu, "ram": ram, "arch": get_host_arch(), "lan_ip": get_lan_ip()}, "log": "".join(t for u, t in list(LOG) if u in ("", user))[-8000:]}
 
@@ -1295,12 +1918,11 @@ def create_vm(docker, data, user):
         if not item["name"] or not url.startswith(("http://", "https://")):
             raise ValueError(tr('Özel kurulum için ad ve HTTP(S) bağlantısı gerekli.'))
     else:
-        item = OS_CATALOG[data["os"]]
+        item = apply_variant(OS_CATALOG[data["os"]], str(data.get("variant") or ""))
     with CREATE_LOCK:
         item = instance_for(item, user)
         if is_name_taken(item):
             raise ValueError(tr('Bu sistem veya ad zaten kurulu.'))
-        set_owner(get_vm_id(item), user)
         custom_dir = (data.get("storage_dir") or "").strip()
         if custom_dir:
             # Seçilen klasörün içine asla doğrudan yazma: her sistem kendi alt klasöründe durur.
@@ -1310,7 +1932,7 @@ def create_vm(docker, data, user):
         else:
             custom_dir = None
         cfg = assign_free_ports(load_vm_config(item, cpu, ram, custom_dir=custom_dir), get_installed_vms(cpu, ram) + [{"config": c} for c in list(RESERVED.values())])
-        for key, low, high in (("ram_gb", 1, ram), ("cpu_cores", 1, cpu), ("disk_gb", 8, 2048)):
+        for key, low, high in (("ram_gb", 1, ram), ("cpu_cores", 1, cpu), ("disk_gb", min(8, item["default_disk"]), 2048)):
             cfg[key] = int(data[key])
             if not low <= cfg[key] <= high:
                 raise ValueError(tr('{}: {} ile {} arasında olmalı.').format(key, low, high))
@@ -1320,7 +1942,10 @@ def create_vm(docker, data, user):
         if "qemu_args" in data:
             cfg["qemu_args"] = str(data.get("qemu_args") or "").strip()
         cfg["lan_access"] = bool(data.get("lan_access"))
+        if get_engine() == "both":
+            cfg["vm_engine"] = "docker" if data.get("vm_engine") == "docker" or not qemu_can_run(item) else "qemu"
         vm_id = get_vm_id(item)
+        set_owner(vm_id, user)  # bütün değerler doğrulandıktan sonra
         RESERVED[vm_id] = cfg
 
         def install():
@@ -1338,7 +1963,8 @@ def create_vm(docker, data, user):
 
 
 def start_vm(docker, item, cfg, choice):
-    if is_arm32(item) or is_ios_vm(item) or is_wsl_qemu_vm(item) or is_android_host():
+    if is_arm32(item) or is_ios_vm(item) or is_wsl_qemu_vm(item) or uses_host_qemu(item, cfg["storage_dir"], cfg.get("vm_engine", "")) \
+            or (not uses_docker() and not shutil.which("docker")):
         launch_container(False, item, cfg, conn_choice=choice, capture_errors=True)
         return
     with DOCKER_LOCK:
@@ -1395,8 +2021,46 @@ def pick_folder_dialog(initial_dir=""):
     return ""
 
 
+def pick_file_dialog(title):
+    """Kurulum dosyasını bu bilgisayarda seçtirir; yalnızca yönetici ve ekranlı ortamda."""
+    if core.is_headless() or getattr(core.ACTOR, "user", "") not in ("", admin_user()):
+        return ""
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        chosen = filedialog.askopenfilename(title=title, parent=root)
+        root.destroy()
+        return chosen or ""
+    except Exception:
+        pass
+    safe = title.replace("'", "")
+    if os.name == "nt":
+        cmd = ["powershell", "-NoProfile", "-STA", "-Command",
+               "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.OpenFileDialog; "
+               f"$f.Title = '{safe}'; if ($f.ShowDialog() -eq 'OK') {{ $f.FileName }}"]
+    elif sys.platform == "darwin":
+        cmd = ["osascript", "-e", "POSIX path of (choose file)"]
+    elif shutil.which("zenity"):
+        cmd = ["zenity", "--file-selection", "--title", safe]
+    elif shutil.which("kdialog"):
+        cmd = ["kdialog", "--getopenfilename"]
+    else:
+        return ""
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        return res.stdout.strip() if res.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+core.MEDIA_PICKER = pick_file_dialog
+
+
 ADMIN_ONLY = {"uninstall", "quit", "delete_icons", "fetch_icons", "save_app_settings", "pick_home", "welcome_install",
-              "setup", "reboot_pc", "open_home", "open_icons", "open_backups", "stats"}
+              "setup", "set_engine", "cleanup_unused_deps", "reboot_pc", "open_home", "open_icons", "open_backups", "stats"}
 
 
 def check_access(action, vm_id, data, user):
@@ -1408,6 +2072,7 @@ def check_access(action, vm_id, data, user):
         if action in ADMIN_ONLY or (action == "create" and (data.get("storage_dir") or "").strip()):
             raise ValueError(denied)
         data.pop("qemu_args", None)  # ana makinedeki başka disklere erişilmesin
+        data.pop("gpu_pci", None)  # ana makine donanımını yalnızca yönetici aktarabilir
     if action == "restore" and owner_of("backup:" + os.path.basename(data["name"])) != user:
         raise ValueError(denied)
 
@@ -1430,7 +2095,7 @@ def do_action(action, vm_id, data, user):
     vm = find_vm(vm_id) if vm_id else None
 
     def with_docker(func):
-        if vm and (is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm) or is_android_host()):
+        if vm and (is_arm32(vm) or is_ios_vm(vm) or is_wsl_qemu_vm(vm) or is_host_qemu_vm(vm) or native_vm_state(vm) == "running"):
             run_job(func)
         else:
             def guarded():
@@ -1440,6 +2105,18 @@ def do_action(action, vm_id, data, user):
                 return False
             run_job(guarded)
 
+    if action == "stop_download":
+        request_download_stop(user)
+        print(tr('[i] İndirme duraklatılıyor...'))
+        return {"ok": True}
+    if action == "resume_download":
+        if vm:
+            run_job(lambda: start_vm(docker, vm, vm["config"], "1"))
+        return {"ok": True}
+    if action == "delete_download":
+        if vm and data.get("file"):
+            cancel_download_files(vm["path"], os.path.basename(data["file"]))
+        return {"ok": True}
     if action == "create":
         create_vm(docker, data, user)
     elif action in ("web", "rdp"):
@@ -1452,6 +2129,8 @@ def do_action(action, vm_id, data, user):
         with_docker(lambda: restart_vm(docker, has_kvm(), vm))
     elif action == "delete":
         with_docker(lambda: is_off(docker, vm) and remove_vm(docker, vm))
+    elif action == "floppy":
+        change_floppy(vm, str(data.get("name") or ""))
     elif action == "clone":
         with_docker(lambda: clone_vm(docker, vm, data["name"]))
     elif action == "snap_take":
@@ -1508,11 +2187,11 @@ def do_action(action, vm_id, data, user):
         _WELCOME_CACHE.clear()
         cpu, ram = get_host_specs()
         if os.name == "nt":
-            run_job(lambda: setup_windows(max(4, ram // 2), max(2, cpu // 2)), exclusive=True)
+            run_setup(lambda: setup_windows(max(4, ram // 2), max(2, cpu // 2)))
         elif sys.platform == "darwin":
-            run_job(setup_macos, exclusive=True)
+            run_setup(setup_macos)
         else:
-            run_job(setup_linux, exclusive=True)
+            run_setup(setup_linux)
     elif action == "save_app_settings":
         if data.get("lang") in LANGS:
             set_lang(data["lang"])
@@ -1541,7 +2220,9 @@ def do_action(action, vm_id, data, user):
             json.dump(saved, f, indent=4)
         _WELCOME_CACHE.clear()
     elif action == "clear_log":
-        LOG[:] = [e for e in LOG if e[0] != user]
+        # Ortak (sahipsiz) satırlar diğer hesaplarda kalır, temizleyen hesaptan kalkar.
+        others = [u for u in list_users() if u != user]
+        LOG[:] = [(o, text) for u, text in list(LOG) if u != user for o in ([u] if u else others)]
     elif action == "reboot_pc":
         if os.name == "nt":
             subprocess.Popen(["shutdown", "/r", "/t", "3"])
@@ -1561,19 +2242,46 @@ def do_action(action, vm_id, data, user):
         if chosen and data.get("apply", True):
             set_home_dir(chosen)
             chosen = core.HOME_DIR
-            if _WELCOME_CACHE.get("data"):
-                _WELCOME_CACHE["data"]["specs"]["home_dir"] = chosen
+            _WELCOME_CACHE.clear()
         return {"ok": True, "path": chosen}
+    elif action == "set_engine":
+        eng = data.get("engine")
+        set_engine(eng)
+        _WELCOME_CACHE.clear()
+        if os.path.exists(core.ENV_READY_FLAG):
+            lbl = {"docker": "Docker", "qemu": "QEMU", "both": tr('İkisi birden')}.get(get_engine(), get_engine())
+            print(tr('[*] Sanallaştırma motoru değiştiriliyor: {}...').format(lbl))
+    elif action == "cleanup_unused_deps":
+        eng = data.get("engine") or get_engine()
+        run_job(lambda: cleanup_unused_dependencies(eng), exclusive=True)
     elif action == "welcome_install":
         home_dir = (data.get("home_dir") or "").strip()
         if home_dir:
             set_home_dir(home_dir)
         _WELCOME_CACHE.clear()
-        run_job(first_run_setup, exclusive=True)
+        run_setup(first_run_setup)
     elif action == "uninstall":
         _WELCOME_CACHE.clear()
-        installed = get_installed_vms(*get_host_specs())
-        run_job(lambda: uninstall_all(docker, installed), exclusive=True)  # Docker kapalı olsa da dosyalar silinir
+        global _UNINSTALLED
+        # Keep this request alive: account deletion invalidates subsequent state polls.
+        with LOCK:
+            if job_blocked(user, exclusive=True):
+                raise ValueError(tr('Başka bir işlem sürüyor.'))
+            BUSY[user] = True
+        try:
+            installed = get_installed_vms(*get_host_specs())
+            _UNINSTALLED = uninstall_all(docker, installed, remove_deps=bool(data.get("remove_deps"))) is True
+            return {"uninstalled": _UNINSTALLED}
+        finally:
+            with LOCK:
+                BUSY.pop(user, None)
+            if _UNINSTALLED or not has_accounts():
+                SESSIONS.clear()
+                STAMPS.clear()
+                WEAK.clear()
+                FAILS.clear()
+                if _HTTP_SERVER is not None:
+                    threading.Timer(1.5, _HTTP_SERVER.shutdown).start()
     else:
         raise ValueError(tr('Bilinmeyen işlem.'))
 
@@ -1645,9 +2353,10 @@ PW_UI = """<style>
 const rules=[[p=>[...p].length>=12,'12+ karakter','12+ characters'],[p=>/\\p{Lu}/u.test(p),'Büyük harf','Uppercase'],[p=>/\\p{Ll}/u.test(p),'Küçük harf','Lowercase'],[p=>/\\p{Nd}/u.test(p),'Rakam','Digit'],[p=>/[^\\p{L}\\p{N}]/u.test(p),'Sembol','Symbol'],[(p,n)=>p&&!(n&&p.toLowerCase().includes(n)),'Kullanıcı adı içermez','No username in it']];
 const eye='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
 document.querySelectorAll('input[type=password]').forEach(i=>{
+ if(i.name==='again')return;
  let w=i.parentNode;if(!w.classList.contains('fld')){w=document.createElement('span');i.before(w);w.append(i)}w.classList.add('pw-wrap');
  const b=document.createElement('button');b.type='button';b.className='pw-eye';b.innerHTML=eye;b.setAttribute('aria-label',en?'Show password':'Parolayı göster');b.setAttribute('aria-pressed','false');
- b.onclick=e=>{e.preventDefault();const show=i.type==='password';i.type=show?'text':'password';b.setAttribute('aria-pressed',show)};w.append(b);
+ b.onclick=e=>{e.preventDefault();const show=i.type==='password',f=i.form;i.type=show?'text':'password';b.setAttribute('aria-pressed',show);const ag=f?.querySelector('[name=again]'),pw=f?.querySelector('[name=password]');if((i.name==='password'||i.name==='again')&&ag){const lbl=ag.closest('label');if(lbl){lbl.hidden=show;lbl.style.display=show?'none':'';}ag.disabled=show;if(show&&pw)ag.value=pw.value;}if(i.name==='again'&&pw){const pb=pw.parentNode?.querySelector('.pw-eye');pw.type=show?'text':'password';if(pb)pb.setAttribute('aria-pressed',show);}};w.append(b);
  if(!('strong' in i.dataset))return;
  const box=document.createElement('div');box.className='pw-info';box.innerHTML='<div class="pw-bar"><i></i></div><ul>'+rules.map(r=>'<li>'+(en?r[2]:r[1])+'</li>').join('')+'</ul>';(i.closest('label')||w).after(box);
  const user=()=>(i.dataset.user||i.form?.elements.username?.value||'').trim().toLowerCase();
@@ -1656,35 +2365,71 @@ document.querySelectorAll('input[type=password]').forEach(i=>{
 </script>"""
 
 LOGIN = """<!doctype html><html lang="__LANG__"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ZeroVM</title>
-<style>
-:root{color-scheme:dark light;--bg:#0e141b;--card:#17212c;--line:#283747;--text:#e8eef4;--mute:#8fa1b3;--a:#4fd1c5;--ink:#06201d;--bad:#f08088}
-@media(prefers-color-scheme:light){:root{--bg:#f2f5f8;--card:#fff;--line:#d3dde6;--text:#14202b;--mute:#586a7b;--a:#0f766e;--ink:#fff;--bad:#b4232f}}
+<style>""" + UI_BASE + """
 *{box-sizing:border-box;margin:0}
-body{min-height:100vh;display:grid;place-items:center;padding:20px;font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:var(--text);background:radial-gradient(60rem 40rem at 50% -10%,color-mix(in srgb,var(--a) 16%,transparent),transparent),var(--bg)}
-form{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:36px 32px;box-shadow:0 30px 70px -35px #000b}
-.o{width:34px;height:46px;border:5px solid var(--a);border-radius:50%;margin:0 auto 14px;box-shadow:0 0 30px color-mix(in srgb,var(--a) 55%,transparent)}
-h1{text-align:center;font-size:24px}p{text-align:center;color:var(--mute);margin:4px 0 22px}
+body{min-height:100dvh;display:grid;place-items:center;padding:24px;font:15px/1.5 var(--body);color:var(--text);background:radial-gradient(ellipse at 22% 12%,#4875c12b,transparent 62%),radial-gradient(ellipse at 67% 68%,#fdaf8221,transparent 50%),var(--bg)}
+main{display:grid;grid-template-columns:1fr 1.1fr;width:min(960px,100%);border:1px solid var(--line);border-radius:26px;overflow:hidden;box-shadow:0 30px 95px -40px #04163696;background:color-mix(in srgb,var(--surf) 80%,transparent)}
+header{position:relative;isolation:isolate;display:grid;align-content:center;padding:36px;color:#fff;background:#14213d;overflow:hidden}
+h1{display:flex;align-items:center;gap:12px;position:absolute;top:34px;left:34px;font:600 26px var(--display)}
+form{padding:clamp(26px,5vw,56px);align-self:center;min-width:0;overflow-wrap:anywhere}
+p{color:var(--mute);margin:4px 0 22px}
+form>p:first-child{font:600 26px/1.2 var(--display);color:var(--text);letter-spacing:-.5px;margin-bottom:28px}
 label{display:block;margin-bottom:14px;font-size:13px;color:var(--mute)}
 input{display:block;width:100%;margin-top:6px;padding:11px 13px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
-button{width:100%;margin-top:6px;padding:12px;border:0;border-radius:10px;background:var(--a);color:var(--ink);font:600 15px inherit;cursor:pointer}
+button{width:100%;margin-top:6px;padding:12px;border:0;border-radius:10px;background:linear-gradient(115deg,#477de4,#2d60ca);color:white;font:600 15px var(--body);cursor:pointer}
+@media(prefers-reduced-motion:no-preference){
+ main{animation:arrive .55s cubic-bezier(.18,.7,.26,1)}
+ input,button{transition:box-shadow .2s,filter .2s}
+ input:focus-visible{box-shadow:0 0 0 5px color-mix(in srgb,var(--a) 13%,transparent)}
+}
+@keyframes arrive{from{opacity:0;transform:translateY(14px)}}
+button:hover{filter:brightness(1.1)}
 :focus-visible{outline:2px solid var(--a);outline-offset:2px}
+[hidden]{display:none!important}
 .err{color:var(--bad);margin:0 0 14px}
-.note{font-size:12px;margin:14px 0 0}
-</style><form method="post" action="/login"><div class="o"></div><h1>ZeroVM</h1>__BODY__</form>__PWUI__</html>"""
+.note{font-size:13px;text-align:center;margin:14px 0 0}
+@media(max-width:720px){
+ body{padding:14px}main{grid-template-columns:minmax(0,1fr);max-width:470px}
+ header{height:110px;padding:0;display:flex;align-items:center;justify-content:space-between}
+ h1{position:static;margin-left:22px;font-size:22px;text-shadow:0 2px 6px #0009}
+ header::before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#07152cbf,transparent 80%);z-index:-1}
+ form{padding:26px 22px}form>p:first-child{font-size:22px;margin-bottom:20px}
+}
+</style><main><header><h1><span class="mark"></span>ZeroVM</h1>""" + HORIZON + """</header><form method="post" action="/login">__BODY__</form></main>__PWUI__""" + LANDSCAPE + """</html>"""
 
 
-def login_page(authed, error="", register=False):
+def recovery_key_page(username, rkey):
+    en = get_lang() == "en"
+    t = lambda a, b: b if en else a
+    body = (
+        f"<p>{t('Hesap hazır', 'Account ready')}: <b>@{username}</b></p>"
+        f'<div style="background:var(--bg);border:1px solid var(--a);border-radius:12px;padding:14px;text-align:center;margin:12px 0">'
+        f'<small style="color:var(--mute);display:block;margin-bottom:6px">{t("Güvenlik Anahtarınız (Şifre Kurtarma)", "Your Security / Recovery Key")}</small>'
+        f'<code style="font:700 18px ui-monospace,Consolas,monospace;color:var(--a);letter-spacing:1px;user-select:all">{rkey}</code></div>'
+        f'<p class="note" style="color:var(--warn,#fbbf24);margin-bottom:16px">{t("Bu anahtarı mutlaka güvenli bir yere kaydedin! Şifrenizi unutursanız yalnızca bu anahtarla sıfırlayabilirsiniz.", "Save this key somewhere safe! If you forget your password, it is the only way to reset it.")}</p>'
+        f'<button type="button" onclick="location.href=\'/\'">{t("Kaydettim, Devam Et", "I saved it, Continue")}</button>'
+    )
+    return LOGIN.replace('action="/login"', 'action="/"').replace("__LANG__", get_lang()).replace("__PWUI__", "").replace("__BODY__", body).encode()
+
+
+def login_page(authed, error="", register=False, recover=False):
     en = get_lang() == "en"
     t = lambda a, b: b if en else a
     register = register or not has_accounts()
     def field(name, label, extra="", kind="password"):
         return f'<label>{label}<input type="{kind}" name="{name}" required {extra}></label>'
     user = field("username", t("Kullanıcı adı", "Username"), 'autofocus autocomplete="username" maxlength="32"', "text")
-    if register:
+    if recover:
+        body = f"<p>{t('Güvenlik anahtarıyla parola sıfırlama', 'Reset password with security key')}</p>"
+        fields = user + field("recovery_key", t("Güvenlik Anahtarı (ZVM-...)", "Security Key (ZVM-...)"), 'autocomplete="off"', "text")
+        fields += field("password", t("Yeni parola", "New password"), 'data-strong maxlength="128" autocomplete="new-password"')
+        fields += field("again", t("Yeni parola (tekrar)", "Repeat new password"), 'maxlength="128" autocomplete="new-password"')
+        button, link = t("Parolayı sıfırla", "Reset password"), ("/", t("Girişe dön", "Back to sign in"))
+    elif register:
         body = f"<p>{t('Hesap oluşturun', 'Create an account')}</p>"
         fields = "" if authed else field("key", t("Erişim anahtarı (sunucu çıktısında)", "Access key (see server output)"))
-        fields += user + field("password", t("Güçlü parola", "Strong password"), 'data-strong minlength="12" maxlength="128" autocomplete="new-password"')
-        fields += field("again", t("Parola (tekrar)", "Repeat password"), 'minlength="12" maxlength="128" autocomplete="new-password"')
+        fields += user + field("password", t("Parola", "Password"), 'data-strong maxlength="128" autocomplete="new-password"')
+        fields += field("again", t("Parola (tekrar)", "Repeat password"), 'maxlength="128" autocomplete="new-password"')
         button, link = t("Hesap oluştur", "Create account"), ("/", t("Girişe dön", "Back to sign in"))
     else:
         body = f"<p>{t('Hesabınıza giriş yapın', 'Sign in to your account')}</p>"
@@ -1692,11 +2437,15 @@ def login_page(authed, error="", register=False):
         button, link = t("Giriş yap", "Sign in"), ("/register", t("Hesap oluştur", "Create account"))
     if error:
         body += f'<p class="err" role="alert">{error}</p>'
-    # hesabı yalnızca yönetici açar: giriş ekranında kayıt bağlantısı yoktur
-    foot = f'<p class="note"><a style="color:var(--a)" href="{link[0]}">{link[1]}</a></p>' if register and has_accounts() else ""
-    if not register:
-        foot = f'<p class="note">{t("Hesap açmak için yöneticiye başvurun.", "Ask the administrator for an account.")}</p>'
-    action = "/register" if register else "/login"
+    if recover:
+        foot = f'<p class="note"><a style="color:var(--a)" href="/">{t("Girişe dön", "Back to sign in")}</a></p>'
+    elif register and has_accounts():
+        foot = f'<p class="note"><a style="color:var(--a)" href="{link[0]}">{link[1]}</a></p>'
+    elif not register:
+        foot = f'<p class="note"><a style="color:var(--a)" href="/recover">{t("Parolamı unuttum (Güvenlik anahtarı)", "Forgot password (Security key)")}</a></p><p class="note">{t("Hesap açmak için yöneticiye başvurun.", "Ask the administrator for an account.")}</p>'
+    else:
+        foot = ""
+    action = "/recover" if recover else ("/register" if register else "/login")
     page = LOGIN.replace('action="/login"', f'action="{action}"').replace("__LANG__", get_lang())
     page = page.replace("__PWUI__", PW_UI.replace("__LANG__", get_lang()))
     return page.replace("__BODY__", body + fields + f"<button>{button}</button>" + foot).encode()
@@ -1769,14 +2518,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 found[user] = sid
         return found
 
-    def redirect(self, sid=None, others=()):
-        extra = [("Location", "/")]
+    def redirect(self, sid=None, others=(), location="/"):
+        extra = [("Location", location)]
         if sid is not None:
             extra.append(self.cookie("zvs", sid))
             extra.append(self.cookie("zvw", ".".join(others)))
         self.reply(303, b"", "text/plain", extra)
 
-    def new_session(self, user, weak=False):
+    def new_session(self, user, weak=False, location="/"):
         keep = self.wallet()
         old = keep.pop(user, None)
         SESSIONS.pop(old, None)
@@ -1785,15 +2534,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         STAMPS[sid] = account_stamp(user)
         if weak:
             WEAK.add(sid)
-        self.redirect(sid, [*list(keep.values())[-4:], sid])  # en çok 5 hesap
+        self.redirect(sid, [*list(keep.values())[-4:], sid], location=location)  # en çok 5 hesap
 
-    def show_login(self, error="", code=200, register=False):
-        page = login_page(bool(self.session()), error, register)
+    def show_login(self, error="", code=200, register=False, recover=False):
+        page = login_page(bool(self.session()), error, register, recover)
         self.reply(code, page, "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
 
-    def login(self, register):
+    def login(self, register, recover=False):
         en = get_lang() == "en"
-        register = register or not has_accounts()
+        register = register or (not recover and not has_accounts())
         ip = self.client_address[0]
         size = int(self.headers.get("Content-Length", 0))
         if not 0 <= size <= 4096:
@@ -1803,7 +2552,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         name = name.strip().lower()
         keys = (ip, "user:" + name)
         if wait_time(*keys):
-            return self.show_login(too_many(wait_time(*keys)), 429, register)
+            return self.show_login(too_many(wait_time(*keys)), 429, register, recover)
+        if recover:
+            if "again" in form and password != form.get("again"):
+                return self.show_login("Passwords do not match." if en else "Parolalar eşleşmiyor.", 400, False, True)
+            with LOCK_ACCOUNTS:
+                error, new_key = recover_password_with_key(name, form.get("recovery_key", ""), password)
+            if error:
+                add_fail(*keys)
+                return self.show_login(error, 401, False, True)
+            for key in keys:
+                FAILS.pop(key, None)
+            page = recovery_key_page(name, new_key)
+            return self.reply(200, page, "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
         if not register:
             if not check_account(name, password):
                 add_fail(*keys)
@@ -1822,15 +2583,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.show_login("Wrong access key." if en else "Erişim anahtarı yanlış.", 401, True)
         elif session_user(self.session()) != admin_user():
             return self.show_login("Only the administrator can create accounts." if en else "Hesabı yalnızca yönetici açabilir.", 403)
-        if password != form.get("again"):
+        if "again" in form and password != form.get("again"):
             return self.show_login("Passwords do not match." if en else "Parolalar eşleşmiyor.", 400, True)
         with LOCK_ACCOUNTS:
             error = create_account(name, password)
+            rkey = pop_recovery_key(name) if not error else ""
         if error:
             return self.show_login(error, 400, True)
         if first:
-            return self.new_session(name)
-        self.redirect()  # yönetici kendi oturumunda kalır
+            keep = self.wallet()
+            sid = secrets.token_urlsafe(32)
+            SESSIONS[sid] = (time.time() + SESSION_TTL, name)
+            STAMPS[sid] = account_stamp(name)
+            if password_issues(password, name):
+                WEAK.add(sid)
+            page = recovery_key_page(name, rkey)
+            return self.reply(200, page, "text/html; charset=utf-8",
+                              (("Cache-Control", "no-store"), self.cookie("zvs", sid), self.cookie("zvw", ".".join([*list(keep.values())[-4:], sid]))))
+        return self.reply(200, recovery_key_page(name, rkey), "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
 
     def log_message(self, *args):
         pass
@@ -1917,14 +2687,48 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, html.encode(), "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
             if url.path == "/signin" and self.host_ok():  # açık oturuma hesap ekleme
                 return self.show_login()
+            if url.path == "/recover" and self.host_ok():
+                return self.show_login(recover=True)
             if url.path == "/register" and self.host_ok():
                 if has_accounts() and session_user(self.session()) != admin_user():
                     return self.redirect()
                 return self.show_login(register=True)
             if not self.allowed():
                 return self.reply(403, {"error": tr('Yetkisiz. Programın açtığı adresi kullanın.')})
+            if url.path == "/api/screen-state":
+                vm_id = query["id"]
+                check_access("", vm_id, {}, WHO.user)
+                state = vm_state(docker_cmd(), find_vm(vm_id))
+                return self.reply(200, {"stopped": state in ("", "off", "exited")})
+            if url.path in ("/viewer", "/screen-stream"):
+                sid = self.session()
+                vm_id = query.get("id")
+                try:
+                    vm = screen_vm(vm_id, WHO.user, self.client_address[0] not in ("127.0.0.1", "::1"))
+                except ValueError as exc:
+                    return self.reply(403, {"error": str(exc)})
+                if url.path == "/viewer":
+                    page = core.viewer_page(vm["name"], vm["family"], vm_id, dashboard=True,
+                                            token=sid, paused=os.path.isfile(os.path.join(vm["path"], ".paused")))
+                    return self.reply(200, page, "text/html; charset=utf-8",
+                                      (("Cache-Control", "no-store"), ("X-Frame-Options", "DENY"),
+                                       ("Referrer-Policy", "no-referrer")))
+                origin = urllib.parse.urlsplit(self.headers.get("Origin", ""))
+                if (self.headers.get("Upgrade", "").lower() != "websocket"
+                        or origin.scheme not in ("http", "https") or origin.netloc != self.headers.get("Host")
+                        or not self.headers.get("Sec-WebSocket-Key")):
+                    return self.reply(403, {"error": "Invalid viewer origin"})
+                user = WHO.user
+                return core._serve_screen_socket(self, int(vm["config"]["vnc_port"]),
+                                                 lambda: session_user(sid) == user and owner_of(vm_id) == user)
             if url.path == "/api/state":
-                return self.reply(200, get_state(SESSIONS[self.session()][1]))
+                state = get_state(SESSIONS[self.session()][1])
+                if self.client_address[0] not in ("127.0.0.1", "::1"):
+                    for vm in state["vms"]:
+                        if vm.get("screen") and not vm["cfg"].get("lan_access"):
+                            vm["screen"] = False
+                            vm["localOnly"] = True
+                return self.reply(200, state)
             if url.path == "/api/activity":
                 me = SESSIONS[self.session()][1]
                 return self.reply(200, {"entries": read_activity(me), "auto": get_auto_backup(me)})
@@ -1964,8 +2768,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         query = dict(urllib.parse.parse_qsl(url.query))
         try:
-            if url.path in ("/login", "/register") and self.host_ok():
-                return self.login(url.path == "/register")
+            if url.path in ("/login", "/register", "/recover") and self.host_ok():
+                return self.login(url.path == "/register", recover=(url.path == "/recover"))
             if not self.allowed() or not secrets.compare_digest((self.headers.get("X-Token") or "").encode(), self.session().encode()):
                 return self.reply(403, {"error": tr('Yetkisiz. Programın açtığı adresi kullanın.')})
             if url.path == "/logout":
@@ -1979,16 +2783,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 check_access("", query["id"], {}, user)
                 folder = get_shared_dir(find_vm(query["id"]))
                 path = unique_path(folder, os.path.basename(query["name"]))
-                with open(path, "wb") as f:
-                    while left:
-                        chunk = self.rfile.read(min(left, 1 << 20))
-                        if not chunk:
-                            raise ValueError(tr('Yükleme yarım kaldı.'))
-                        f.write(chunk)
-                        left -= len(chunk)
+                try:
+                    with open(path, "wb") as f:
+                        while left:
+                            chunk = self.rfile.read(min(left, 1 << 20))
+                            if not chunk:
+                                raise ValueError(tr('Yükleme yarım kaldı.'))
+                            f.write(chunk)
+                            left -= len(chunk)
+                except BaseException:
+                    if os.path.isfile(path):
+                        os.remove(path)
+                    raise
                 print(tr('[+] Gönderildi: {}').format(path))
             else:
                 req = json.loads(self.rfile.read(left))
+                if url.path == "/api/screen-power":
+                    vm = screen_vm(req.get("id"), user, self.client_address[0] not in ("127.0.0.1", "::1"))
+                    cmd = req.get("cmd")
+                    return self.reply(200, {"ok": viewer_power(vm, cmd)})
                 if url.path == "/switch":
                     accounts = self.wallet()
                     sid = accounts.get(str(req.get("user")))
@@ -2036,8 +2849,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.reply(200, {"ok": True})
                 if req["action"] == "quit":
                     check_access("quit", None, {}, user)
+                    self.reply(200, {"ok": True})
                     threading.Thread(target=self.server.shutdown, daemon=True).start()
-                    res = None
+                    return
                 else:
                     res = do_action(req["action"], req.get("id"), req.get("data") or {}, user)
             self.reply(200, res if isinstance(res, dict) else {"ok": True})
@@ -2061,15 +2875,29 @@ def parse_web_args():
     return parser.parse_args()
 
 
+class QuietHTTPServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        _, exc, _ = sys.exc_info()
+        if isinstance(exc, (ssl.SSLError, ConnectionError, TimeoutError, EOFError, OSError)):
+            return
+        super().handle_error(request, client_address)
+
+
+_HTTP_SERVER = None
+
+
 def main():
-    global BIND_HOST, TOKEN, SECURE
+    global BIND_HOST, TOKEN, SECURE, _HTTP_SERVER
     args = parse_web_args()
     if args.headless:
         os.environ["ZEROVM_HEADLESS"] = "1"
     TOKEN = args.token.strip() if args.token else _load_or_create_web_token()
     BIND_HOST = args.host or os.environ.get("ZEROVM_WEB_HOST") or "127.0.0.1"
     migrate_old_layout()
-    server = http.server.ThreadingHTTPServer((BIND_HOST, args.port), Handler)
+    server = QuietHTTPServer((BIND_HOST, args.port), Handler)
+    _HTTP_SERVER = server
     if args.reset_accounts:
         reset_accounts()
     if bool(args.ssl_cert) != bool(args.ssl_key):
@@ -2078,7 +2906,11 @@ def main():
     if not args.http:
         pair = (args.ssl_cert, args.ssl_key) if args.ssl_cert else ensure_cert()
         if not pair:
-            sys.exit("HTTPS certificate could not be created: install OpenSSL, pass --ssl-cert/--ssl-key, or use --http.")
+            # Sertifika yoksa yalnızca bu bilgisayara açık arayüz HTTP ile çalışır; ağda şifresiz açılmaz
+            if BIND_HOST not in ("127.0.0.1", "localhost"):
+                sys.exit("HTTPS certificate could not be created: install OpenSSL, pass --ssl-cert/--ssl-key, or use --http.")
+            print("[!] OpenSSL not found or failed; using HTTP on this computer only.", flush=True)
+    if not args.http and pair:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(certfile=pair[0], keyfile=pair[1])
@@ -2107,18 +2939,12 @@ def main():
                     pass
             if resume_after_reboot:
                 print(tr('[*] Önceki kurulum devam ettiriliyor...'))
-                run_job(first_run_setup, exclusive=True)
+                run_setup(first_run_setup)
             else:
                 print(tr('[*] İlk kurulum: gerekli program ve bağımlılıklar kontrol ediliyor...'))
-            def _warm():
-                sp = get_detailed_specs()
-                deps = get_dependency_status()
-                if os.name == "nt" and any(d["id"] == "wsl_ubuntu" and d["ok"] for d in deps):
-                    sp["kvm"] = True
-                _WELCOME_CACHE["data"] = {
-                    "specs": sp, "deps": deps, "recs": get_vm_recommendations(sp), "need_reboot": _NEED_REBOOT
-                }
-            threading.Thread(target=_warm, daemon=True).start()
+            welcome_data(not resume_after_reboot)
+        elif not uses_docker():
+            pass
         elif shutil.which("docker"):
             run_job(lambda: ensure_docker(docker_cmd()))
         else:
@@ -2133,4 +2959,15 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException as e:
+        # Windows'ta çift tıklayınca pencere, hata okunamadan kapanmasın
+        if (os.name == "nt" and len(sys.argv) == 1 and sys.stdin and sys.stdin.isatty()
+                and not isinstance(e, KeyboardInterrupt) and getattr(e, "code", 1) not in (0, None)):
+            if isinstance(e, SystemExit):
+                print(e.code)
+            else:
+                sys.excepthook(*sys.exc_info())
+            input("\nEnter...")
+        raise
